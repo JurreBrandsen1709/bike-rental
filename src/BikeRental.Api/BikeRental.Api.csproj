@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\BikeRental.Application\BikeRental.Application.csproj" />
+  </ItemGroup>
+
+</Project>

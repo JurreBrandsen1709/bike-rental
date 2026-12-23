@@ -1,0 +1,128 @@
+{
+  "features": [
+    {
+      "id": "F1",
+      "title": "Return a bike at a station",
+      "description": "A member ends a rental by docking the bike at any station. The return time comes from IClock, the price from the tariff. Endpoint: POST /rentals/{id}/return with body { \"stationId\": 3 }.",
+      "acceptanceCriteria": [
+        "Given a rental of bike 4 started at 2026-03-02 10:00 UTC from Market Square, when the clock reads 11:30 UTC and the member returns it at University (station 3), then the response is 200 with end 2026-03-02T11:30:00Z, endStationId 3 and price 3.75",
+        "Given that return, when GET /bikes is called, then bike 4 has stationId 3",
+        "Given a rental that lasted 100 minutes, when it is returned, then the response shows price 4.17 and the stored price is unrounded (ADR 0003)",
+        "Given a rental that was already returned, when it is returned again, then the response is 409 and its end time does not change",
+        "Given rental 999 does not exist, when it is returned, then the response is 404",
+        "Given station 99 does not exist, when a rental is returned there, then the response is 404 and the rental stays open",
+        "Given the tests, when they check the end time, then they use FakeClock and assert the exact time"
+      ],
+      "allowedPaths": [
+        "src/BikeRental.Application/",
+        "src/BikeRental.Api/Endpoints/",
+        "tests/BikeRental.Tests/"
+      ],
+      "dependsOn": [],
+      "passes": false
+    },
+    {
+      "id": "F2",
+      "title": "Late fee for long rentals",
+      "description": "Rentals longer than 24 hours pay a fixed late fee of 10.00 per started day after the first 24 hours. The late fee is set when a rental is returned (Rental.Return) and kept in Rental.LateFee, separate from the price.",
+      "acceptanceCriteria": [
+        "Given a rental started at 2026-03-02 10:00 UTC, when it is returned exactly 24 hours later, then LateFee is null (not 0) and Price is 60.00",
+        "Given a rental started at 2026-03-02 10:00 UTC, when it is returned 24 hours and 1 minute later, then LateFee is 10.00",
+        "Given a rental returned 48 hours after its start, then LateFee is 10.00",
+        "Given a rental returned 48 hours and 1 minute after its start, then LateFee is 20.00",
+        "Given a rental returned 72 hours and 30 minutes after its start, then LateFee is 30.00",
+        "Given a rental returned 25 hours after its start, then Price is 62.50 and LateFee is 10.00: the late fee is not added to Price",
+        "Given the existing code, when the feature is done, then Tariff.PriceFor behaves exactly as before and all existing tests pass unchanged"
+      ],
+      "allowedPaths": [
+        "src/BikeRental.Domain/",
+        "tests/BikeRental.Tests/"
+      ],
+      "dependsOn": [],
+      "passes": false
+    },
+    {
+      "id": "F3",
+      "title": "Rental history for a member",
+      "description": "A member can see all their own rentals, newest first. Endpoint: GET /members/{id}/rentals. Use the glossary terms Member and Rental throughout.",
+      "acceptanceCriteria": [
+        "Given member 1 has rentals started at 09:00, 10:00 and 11:00 UTC on 2026-03-02, when GET /members/1/rentals is called, then the response is 200 with those three rentals ordered 11:00, 10:00, 09:00",
+        "Given member 2 also has a rental, when GET /members/1/rentals is called, then member 2's rental is not in the list",
+        "Given member 1 has an open rental, when the history is requested, then it is included with end and price null",
+        "Given member 1 has no rentals, when the history is requested, then the response is 200 with an empty list",
+        "Given member 999 does not exist, when GET /members/999/rentals is called, then the response is 404",
+        "Given the code, routes and tests for this feature, then they use the words member and rental, never booking, reservation, customer, user or checkout"
+      ],
+      "allowedPaths": [
+        "src/BikeRental.Application/",
+        "src/BikeRental.Api/Endpoints/",
+        "tests/BikeRental.Tests/"
+      ],
+      "dependsOn": [],
+      "passes": false
+    },
+    {
+      "id": "F4",
+      "title": "Station capacity",
+      "description": "A station has a fixed number of docks. A return at a full station is refused, so the member has to ride on to another station.",
+      "acceptanceCriteria": [
+        "Given the seed data, when GET /stations is called, then each station has a capacity: Central Station 10, Market Square 2, University 5",
+        "Given Market Square holds 2 bikes and has capacity 2, when a member returns a rental there, then the response is 409 with error \"Station Market Square is full.\", the rental stays open and the bike is not docked",
+        "Given University holds 1 bike and has capacity 5, when a member returns a rental there, then the response is 200",
+        "Given a bike was rented from Market Square, when a member returns a rental there, then the response is 200",
+        "Given the refusal at a full station, then an API test through WebApplicationFactory covers it, not only a unit test"
+      ],
+      "allowedPaths": [
+        "src/BikeRental.Domain/Station.cs",
+        "src/BikeRental.Application/",
+        "src/BikeRental.Api/Endpoints/",
+        "tests/BikeRental.Tests/"
+      ],
+      "dependsOn": ["F1"],
+      "passes": false
+    },
+    {
+      "id": "F5",
+      "title": "Monthly summary per member",
+      "description": "A member can see how many rentals they had in a month and what they paid in total (price plus late fee). Endpoint: GET /members/{id}/summary?month=2026-03.",
+      "acceptanceCriteria": [
+        "Given member 1 returned a 90-minute rental (3.75) and a 25-hour rental (62.50 plus late fee 10.00) that both started in March 2026, and a rental that started at 2026-04-01 00:00 UTC, when GET /members/1/summary?month=2026-03 is called, then the response is 200 with { \"month\": \"2026-03\", \"rentals\": 2, \"totalPaid\": 76.25 }",
+        "Given rentals are counted by their start time in UTC, then a rental that started at 2026-03-31 23:59 UTC counts for March",
+        "Given member 1 has an open rental in March, then it is not counted",
+        "Given member 1 returned three rentals of 100 minutes each in March, then totalPaid is 12.50: unrounded amounts are summed and the total is rounded once (ADR 0003)",
+        "Given member 1 had no rentals in the month, then the response is 200 with rentals 0 and totalPaid 0.00",
+        "Given member 999 does not exist, then the response is 404",
+        "Given month=March or month=2026-13, then the response is 400"
+      ],
+      "allowedPaths": [
+        "src/BikeRental.Application/",
+        "src/BikeRental.Api/Endpoints/",
+        "tests/BikeRental.Tests/"
+      ],
+      "dependsOn": ["F1", "F2"],
+      "passes": false
+    },
+    {
+      "id": "F6",
+      "title": "Block members with an unpaid late fee",
+      "description": "A member with an unpaid late fee can't start a new rental until it's paid. A rental gets LateFeePaidAt (UTC, from IClock). Endpoint to pay: POST /rentals/{id}/late-fee/payment. The late fee calculation from F2 stays as it is.",
+      "acceptanceCriteria": [
+        "Given member 1 returned a rental with a late fee of 10.00 that is not paid, when member 1 starts a rental of bike 1, then the response is 409 with error \"Member has an unpaid late fee.\", no rental is created and bike 1 stays at its station",
+        "Given that rental, when POST /rentals/{id}/late-fee/payment is called at 2026-03-05 09:00 UTC, then the response is 200 and lateFeePaidAt is 2026-03-05T09:00:00Z",
+        "Given the late fee is paid, when member 1 starts a rental, then the response is 201",
+        "Given a rental without a late fee, when its late fee is paid, then the response is 409",
+        "Given a late fee that is already paid, when it is paid again, then the response is 409 and lateFeePaidAt does not change",
+        "Given rental 999 does not exist, when its late fee is paid, then the response is 404",
+        "Given the F2 late fee tests, then they pass without changes"
+      ],
+      "allowedPaths": [
+        "src/BikeRental.Domain/Rental.cs",
+        "src/BikeRental.Application/",
+        "src/BikeRental.Api/Endpoints/",
+        "tests/BikeRental.Tests/"
+      ],
+      "dependsOn": ["F1", "F2"],
+      "passes": false
+    }
+  ]
+}

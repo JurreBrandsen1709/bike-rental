@@ -1,0 +1,10 @@
+bin/
+obj/
+TestResults/
+StrykerOutput/
+*.db
+*.db-shm
+*.db-wal
+.vs/
+.idea/
+*.user
