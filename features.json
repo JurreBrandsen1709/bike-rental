@@ -67,7 +67,7 @@
       "description": "A station has a fixed number of docks. A return at a full station is refused, so the member has to ride on to another station.",
       "acceptanceCriteria": [
         "Given the seed data, when GET /stations is called, then each station has a capacity: Central Station 10, Market Square 2, University 5",
-        "Given Market Square holds 2 bikes and has capacity 2, when a member returns a rental there, then the response is 409 with error \"Station Market Square is full.\", the rental stays open and the bike is not docked",
+        "Given Market Square holds 2 bikes and has capacity 2, when a member returns a rental there, then the response is 409 with a ProblemDetails body whose detail is \"Station Market Square is full.\", the rental stays open and the bike is not docked",
         "Given University holds 1 bike and has capacity 5, when a member returns a rental there, then the response is 200",
         "Given a bike was rented from Market Square, when a member returns a rental there, then the response is 200",
         "Given the refusal at a full station, then an API test through WebApplicationFactory covers it, not only a unit test"
@@ -107,7 +107,7 @@
       "title": "Block members with an unpaid late fee",
       "description": "A member with an unpaid late fee can't start a new rental until it's paid. A rental gets LateFeePaidAt (UTC, from IClock). Endpoint to pay: POST /rentals/{id}/late-fee/payment. The late fee calculation from F2 stays as it is.",
       "acceptanceCriteria": [
-        "Given member 1 returned a rental with a late fee of 10.00 that is not paid, when member 1 starts a rental of bike 1, then the response is 409 with error \"Member has an unpaid late fee.\", no rental is created and bike 1 stays at its station",
+        "Given member 1 returned a rental with a late fee of 10.00 that is not paid, when member 1 starts a rental of bike 1, then the response is 409 with a ProblemDetails body whose detail is \"Member has an unpaid late fee.\", no rental is created and bike 1 stays at its station",
         "Given that rental, when POST /rentals/{id}/late-fee/payment is called at 2026-03-05 09:00 UTC, then the response is 200 and lateFeePaidAt is 2026-03-05T09:00:00Z",
         "Given the late fee is paid, when member 1 starts a rental, then the response is 201",
         "Given a rental without a late fee, when its late fee is paid, then the response is 409",

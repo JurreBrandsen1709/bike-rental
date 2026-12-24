@@ -2,21 +2,22 @@ using BikeRental.Domain;
 
 namespace BikeRental.Tests;
 
-public class TariffTests
+[TestClass]
+public sealed class TariffTests
 {
-    [Fact]
-    public void Standard_tariff_charges_2_50_per_hour_pro_rata()
+    [TestMethod]
+    public void PriceFor_NinetyMinutes_ChargesHourlyPriceProRata()
     {
         var price = Tariff.Standard.PriceFor(TimeSpan.FromMinutes(90));
 
-        Assert.Equal(3.75m, price);
+        Assert.AreEqual(3.75m, price);
     }
 
-    [Fact]
-    public void A_started_minute_is_charged_as_a_whole_minute()
+    [TestMethod]
+    public void PriceFor_StartedMinute_ChargesWholeMinute()
     {
         var price = Tariff.Standard.PriceFor(new TimeSpan(0, 59, 1));
 
-        Assert.Equal(2.50m, price);
+        Assert.AreEqual(2.50m, price);
     }
 }

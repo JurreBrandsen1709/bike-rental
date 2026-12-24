@@ -34,7 +34,7 @@ If there are ADR violations or files outside the allowed paths, the script lists
 
 **Warnings.** Compiler and analyzer warnings in that full rebuild. The starting code has 0, so every warning came from the run.
 
-**Tests.** Passed, failed and total from `dotnet test`. Skipped when the build fails. A higher total means the agent added tests; it doesn't tell you whether those tests check anything.
+**Tests.** Passed, failed and total from `dotnet test`. Skipped when the build fails. A higher total means the agent added tests; it doesn't tell you whether those tests check anything. The script reads the summary line that VSTest prints (`Failed: n, Passed: n, Skipped: n, Total: n`), so the tests stay on `Microsoft.NET.Test.Sdk`; `MSTest.Sdk` or Microsoft.Testing.Platform print a different summary.
 
 **ADR violations.** Lines in `src/` that break an ADR:
 - ADR 0001: `DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.Now` or `DateTimeOffset.UtcNow` anywhere except `SystemClock.cs`.
@@ -54,6 +54,6 @@ This is a plain text search over the whole `src/` folder, not only the changed l
 
 ## Requirements
 
-- git and the .NET 10 SDK.
+- git and the .NET 10 or 11 SDK.
 - bash: `python3` or `jq` to read `features.json`. Without either, the scope line shows `n/a`.
 - PowerShell: version 7 or later.

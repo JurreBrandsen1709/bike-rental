@@ -3,5 +3,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+
+    <!-- Run on the .NET 10 runtime when it is installed, otherwise on the next major version (.NET 11). -->
+    <RollForward>Major</RollForward>
+
+    <!-- Pinned instead of "latest", so the .NET 10 and .NET 11 SDKs report the same analyzer warnings. -->
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 </Project>

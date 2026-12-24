@@ -1,5 +1,6 @@
 namespace BikeRental.Application;
 
+/// <summary>The outcome of an application service call.</summary>
 public enum ResultStatus
 {
     Ok,

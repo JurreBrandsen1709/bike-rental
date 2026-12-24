@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BikeRental.Application.Infrastructure;
 
+/// <summary>Seeds three stations and six bikes into an empty database.</summary>
 public static class SeedData
 {
     public static async Task SeedAsync(BikeRentalDbContext db)

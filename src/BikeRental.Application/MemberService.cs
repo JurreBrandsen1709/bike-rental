@@ -1,29 +1,26 @@
 using BikeRental.Application.Infrastructure;
 using BikeRental.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace BikeRental.Application;
 
-public class MemberService(BikeRentalDbContext db)
+/// <summary>Use cases for members.</summary>
+public partial class MemberService(BikeRentalDbContext db, ILogger<MemberService> logger)
 {
-    public async Task<ServiceResult<Member>> CreateAsync(string name, string email)
+    /// <summary>Registers a member. The API has already validated the name and email address.</summary>
+    public async Task<Member> CreateAsync(string name, string email)
     {
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            return ServiceResult<Member>.Invalid("Name is required.");
-        }
-
-        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
-        {
-            return ServiceResult<Member>.Invalid("A valid email address is required.");
-        }
-
         var member = new Member { Name = name.Trim(), Email = email.Trim() };
         db.Members.Add(member);
         await db.SaveChangesAsync();
-        return ServiceResult<Member>.Ok(member);
+        LogMemberCreated(logger, member.Id);
+        return member;
     }
 
     public Task<List<Member>> ListAsync() =>
         db.Members.AsNoTracking().OrderBy(m => m.Id).ToListAsync();
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Member {MemberId} created")]
+    private static partial void LogMemberCreated(ILogger logger, int memberId);
 }

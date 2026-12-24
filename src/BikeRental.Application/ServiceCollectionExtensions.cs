@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace BikeRental.Application;
 
+/// <summary>Registers the Bike Rental services and initialises the database.</summary>
 public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddBikeRental(this IServiceCollection services)

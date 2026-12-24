@@ -2,21 +2,22 @@ using BikeRental.Domain;
 
 namespace BikeRental.Tests;
 
-public class RentalTests
+[TestClass]
+public sealed class RentalTests
 {
     private static readonly DateTime Start = new(2026, 3, 2, 10, 0, 0, DateTimeKind.Utc);
 
-    [Fact]
-    public void Returning_a_rental_sets_end_station_and_price()
+    [TestMethod]
+    public void Return_OpenRental_SetsEndStationAndPrice()
     {
         var rental = new Rental(memberId: 1, bikeId: 4, startStationId: 2, start: Start);
 
         rental.Return(Start.AddMinutes(90), stationId: 3, Tariff.Standard);
 
-        Assert.Equal(Start.AddMinutes(90), rental.End);
-        Assert.Equal(3, rental.EndStationId);
-        Assert.Equal(3.75m, rental.Price);
-        Assert.Null(rental.LateFee);
-        Assert.False(rental.IsOpen);
+        Assert.AreEqual(Start.AddMinutes(90), rental.End);
+        Assert.AreEqual(3, rental.EndStationId);
+        Assert.AreEqual(3.75m, rental.Price);
+        Assert.IsNull(rental.LateFee);
+        Assert.IsFalse(rental.IsOpen);
     }
 }

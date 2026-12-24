@@ -1,22 +1,15 @@
 namespace BikeRental.Domain;
 
-public class Rental
+/// <summary>One member using one bike, from start to return.</summary>
+public class Rental(int memberId, int bikeId, int startStationId, DateTime start)
 {
-    public Rental(int memberId, int bikeId, int startStationId, DateTime start)
-    {
-        MemberId = memberId;
-        BikeId = bikeId;
-        StartStationId = startStationId;
-        Start = start;
-    }
-
     public int Id { get; private set; }
-    public int MemberId { get; private set; }
-    public int BikeId { get; private set; }
-    public int StartStationId { get; private set; }
+    public int MemberId { get; private set; } = memberId;
+    public int BikeId { get; private set; } = bikeId;
+    public int StartStationId { get; private set; } = startStationId;
     public int? EndStationId { get; private set; }
 
-    public DateTime Start { get; private set; }
+    public DateTime Start { get; private set; } = start;
     public DateTime? End { get; private set; }
 
     /// <summary>Price from the tariff, unrounded. Null while the rental is open.</summary>

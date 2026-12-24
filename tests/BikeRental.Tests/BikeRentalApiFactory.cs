@@ -11,10 +11,14 @@ namespace BikeRental.Tests;
 public sealed class BikeRentalApiFactory : WebApplicationFactory<Program>
 {
     private readonly string _connectionString = $"Data Source=bikerental-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+    private readonly string _environment;
     private readonly SqliteConnection _keepAlive;
 
-    public BikeRentalApiFactory()
+    /// <param name="environment">The hosting environment. Tests run in Development unless they check Production behaviour.</param>
+    public BikeRentalApiFactory(string environment = "Development")
     {
+        _environment = environment;
+
         // A shared in-memory database lives as long as one connection to it is open.
         _keepAlive = new SqliteConnection(_connectionString);
         _keepAlive.Open();
@@ -24,6 +28,7 @@ public sealed class BikeRentalApiFactory : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        builder.UseEnvironment(_environment);
         builder.UseSetting("ConnectionStrings:BikeRental", _connectionString);
         builder.ConfigureTestServices(services => services.AddSingleton<IClock>(Clock));
     }

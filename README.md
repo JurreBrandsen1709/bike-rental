@@ -2,7 +2,7 @@
 
 A small city bike rental API that you'll use in the labs. Members rent a bike at a station and return it at any station. A rental has a start, an end, a price and maybe a late fee.
 
-The code is deliberately ordinary: a .NET 10 minimal API, EF Core with SQLite, and xUnit tests. Everything runs locally without Docker.
+The code is deliberately ordinary, and follows the Info Support .NET guidance: a .NET 10 minimal API, EF Core with SQLite, and MSTest tests. Errors are ProblemDetails, requests are validated with DataAnnotations, and the API publishes an OpenAPI document. Everything runs locally without Docker. Where the code deviates from the guidance on purpose, an ADR in `docs/adr/` says why.
 
 ## This repo has no agent harness yet, on purpose
 
@@ -10,7 +10,7 @@ There's no `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.github/` folder with instru
 
 ## What you need
 
-- .NET SDK 10 (`dotnet --version` shows 10.x)
+- .NET SDK 10 or 11 (`dotnet --version` shows 10.x or 11.x). The code targets .NET 10 (LTS); `global.json` needs at least SDK 10.0.100. It runs on the .NET 10 runtime when that is installed, otherwise on .NET 11.
 - git
 - bash with `python3` or `jq`, or PowerShell 7, for the measure script
 
@@ -43,6 +43,9 @@ curl localhost:5080/rentals
 | GET | `/stations` | List stations |
 | POST | `/rentals` | Start a rental (`memberId`, `bikeId`) |
 | GET | `/rentals` | List rentals |
+| GET | `/openapi/v1.json` | The OpenAPI document for all endpoints |
+
+Errors come back as ProblemDetails (`application/problem+json`): the reason is in `detail`, and an invalid request lists its problems per field in `errors`.
 
 Returning a bike isn't there yet. That's feature F1.
 
@@ -50,12 +53,13 @@ Returning a bike isn't there yet. That's feature F1.
 
 | Path | What's in it |
 |---|---|
+| `global.json`, `Directory.Build.props`, `Directory.Packages.props`, `.editorconfig` | SDK version, shared build settings and analyzers, central package versions, coding conventions |
 | `src/BikeRental.Domain/` | Entities (`Member`, `Bike`, `Station`, `Rental`), `Tariff`, `Money`, and the clock (`IClock`, `SystemClock`) |
 | `src/BikeRental.Application/` | Application services that hold the use cases, and `ServiceResult` |
 | `src/BikeRental.Application/Infrastructure/` | `BikeRentalDbContext` and the seed data |
-| `src/BikeRental.Api/` | `Program.cs` and the endpoints, one file per area in `Endpoints/` |
-| `tests/BikeRental.Tests/` | Unit tests and API tests with `WebApplicationFactory`, `FakeClock` |
-| `docs/adr/` | Architecture decisions: the clock, endpoints call services, money as decimal |
+| `src/BikeRental.Api/` | `Program.cs` and the endpoints, one file per area in `Endpoints/`, plus `ResultMapping` and `ValidationFilter` |
+| `tests/BikeRental.Tests/` | MSTest unit tests and API tests with `WebApplicationFactory` and `FakeClock`, named `<Function>_<Condition>_<ExpectedResult>` |
+| `docs/adr/` | Architecture decisions: the clock, endpoints call services, money as decimal, three projects, ProblemDetails and validation, logging, no migrations |
 | `docs/GLOSSARY.md` | The domain words to use, and the words we avoid |
 | `features.json` | The backlog: six features with acceptance criteria and allowed paths |
 | `tools/measure/` | One command that scores a run; see its README |
