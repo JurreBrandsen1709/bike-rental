@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.Json;
+
 namespace Measure.Scorer;
 
 internal sealed record BuildResult(bool Ok, int Warnings, IReadOnlyList<string> Errors);
@@ -14,10 +17,13 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 {
     private const string Solution = "BikeRental.sln";
     private const string BaseTestsFolder = "tests/";
+    private const string AcceptanceProject = "tools/measure/Acceptance";
 
     // Warnings are counted, so they must not turn into errors. --no-incremental makes every run report all warnings.
     private static readonly string[] BuildArgs = ["build", Solution, "--no-incremental", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo"];
     private static readonly string[] TestArgs = ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal"];
+
+    private static readonly JsonSerializerOptions ResultOptions = new(JsonSerializerDefaults.Web);
 
     // The parsers read English output; these make dotnet and MSBuild print English on any machine.
     private static readonly Dictionary<string, string> EnglishOutput = new()
@@ -64,6 +70,59 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 
         var run = RunTests(workDir);
         return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? []);
+    }
+
+    /// <summary>
+    /// Builds the Acceptance project that was copied into <paramref name="workDir"/> against the run's src/, runs the tests of one feature
+    /// and reads the result file each criterion wrote to <paramref name="resultsDir"/>. A criterion in <paramref name="expectedNumbers"/>
+    /// without a (readable) result file did not run to the end (compile error, crash) and counts as example failed.
+    /// </summary>
+    internal IReadOnlyList<CriterionResult> RunAcceptance(
+        string workDir, string feature, int seed, string resultsDir, IReadOnlyCollection<int>? expectedNumbers = null)
+    {
+        Directory.CreateDirectory(resultsDir);
+        var pattern = $"{feature}-AC*.json";
+        foreach (var stale in Directory.EnumerateFiles(resultsDir, pattern))
+        {
+            File.Delete(stale);
+        }
+
+        var args = new[] { "test", AcceptanceProject, "--filter", $"TestCategory={feature}", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo" };
+        var env = new Dictionary<string, string>(EnglishOutput)
+        {
+            ["MEASURE_SEED"] = seed.ToString(CultureInfo.InvariantCulture),
+            ["MEASURE_RESULTS_DIR"] = resultsDir,
+        };
+        runner.Run("dotnet", args, workDir, env);
+
+        var results = new Dictionary<int, CriterionResult>();
+        foreach (var file in Directory.EnumerateFiles(resultsDir, pattern))
+        {
+            var result = ReadResult(file);
+            if (result is not null && result.Feature == feature)
+            {
+                results[result.Number] = result;
+            }
+        }
+
+        foreach (var number in expectedNumbers ?? [])
+        {
+            results.TryAdd(number, new CriterionResult(feature, number, false, 0, 0, ["no result: the acceptance tests did not compile or crashed"]));
+        }
+
+        return [.. results.Values.OrderBy(result => result.Number)];
+    }
+
+    private static CriterionResult? ReadResult(string file)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<CriterionResult>(File.ReadAllText(file), ResultOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static void RemoveFilesNotIn(string folder, string workDir, IReadOnlyList<string> keep)

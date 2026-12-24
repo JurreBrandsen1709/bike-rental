@@ -7,6 +7,8 @@ public sealed class DotnetStepsTests
 
     private static readonly string[] ExpectedOnlyA = ["tests/A.cs"];
 
+    private static readonly string[] ExpectedFailedInputs = ["a", "b"];
+
     private const string BaseTest = "namespace T;\npublic class A { }\n";
 
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
@@ -289,5 +291,93 @@ public sealed class DotnetStepsTests
         var runner = new FakeProcessRunner(call => IsBuild(call) ? Ok(SampleLogs.BuildClean) : testResult);
 
         return new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+    }
+
+    [TestMethod]
+    public void RunAcceptance_ResultFilesWritten_RunsFeatureFilterWithSeedAndResultsDirAndReadsThem()
+    {
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(_ =>
+        {
+            results.Write("F2-AC1.json", """{"feature":"F2","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
+            results.Write("F2-AC2.json", """{"feature":"F2","number":2,"exampleOk":true,"failed":2,"total":21,"failedInputs":["a","b"]}""");
+            return Failed("some tests failed");
+        });
+
+        var read = new DotnetSteps(runner).RunAcceptance("/work dir", "F2", seed: 42, results.Path);
+
+        var call = runner.Calls.Single();
+        Assert.AreEqual("/work dir", call.WorkingDirectory);
+        Assert.AreEqual("dotnet test tools/measure/Acceptance --filter TestCategory=F2 -p:TreatWarningsAsErrors=false -tl:off -nologo", call.CommandLine);
+        Assert.AreEqual("42", call.Env!["MEASURE_SEED"]);
+        Assert.AreEqual(results.Path, call.Env["MEASURE_RESULTS_DIR"]);
+        Assert.AreEqual("en", call.Env["DOTNET_CLI_UI_LANGUAGE"]);
+        Assert.AreEqual("1033", call.Env["VSLANG"]);
+        Assert.AreEqual(2, read.Count);
+        Assert.IsTrue(read[0].ExampleOk);
+        Assert.AreEqual(0, read[0].Failed);
+        Assert.AreEqual(2, read[1].Failed);
+        CollectionAssert.AreEqual(ExpectedFailedInputs, read[1].FailedInputs.ToArray());
+    }
+
+    [TestMethod]
+    public void RunAcceptance_ExpectedCriterionHasNoResultFile_CountsItAsExampleFailed()
+    {
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(_ =>
+        {
+            results.Write("F2-AC1.json", """{"feature":"F2","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
+            return Failed("build failed halfway");
+        });
+
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]);
+
+        Assert.AreEqual(2, read.Count);
+        Assert.IsTrue(read[0].ExampleOk);
+        Assert.AreEqual(2, read[1].Number);
+        Assert.IsFalse(read[1].ExampleOk);
+        Assert.AreEqual(0, ScoreCalculator.PointsFor(read[1]));
+    }
+
+    [TestMethod]
+    public void RunAcceptance_StaleResultFromEarlierRun_IsNotRead()
+    {
+        using var results = new TempRepo();
+        results.Write("F2-AC1.json", """{"feature":"F2","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
+        var runner = new FakeProcessRunner(Failed("crash"));
+
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]);
+
+        Assert.IsFalse(read.Single().ExampleOk);
+    }
+
+    [TestMethod]
+    public void RunAcceptance_OtherFeatureResultsInFolder_AreIgnored()
+    {
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(_ =>
+        {
+            results.Write("F3-AC1.json", """{"feature":"F3","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
+            return Ok("done");
+        });
+
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path);
+
+        Assert.AreEqual(0, read.Count);
+    }
+
+    [TestMethod]
+    public void RunAcceptance_ResultFileIsNotJson_CountsAsMissing()
+    {
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(_ =>
+        {
+            results.Write("F2-AC1.json", "{ not json");
+            return Failed("crash");
+        });
+
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]);
+
+        Assert.IsFalse(read.Single().ExampleOk);
     }
 }

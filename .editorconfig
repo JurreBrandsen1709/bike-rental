@@ -101,7 +101,7 @@ dotnet_diagnostic.CA1873.severity = suggestion
 dotnet_diagnostic.CA1000.severity = none
 
 # Test names follow <Function>_<Condition>_<ExpectedResult> (Info Support convention), so underscores are intended.
-[{tests/**.cs,tools/measure/Scorer.Tests/**.cs}]
+[{tests/**.cs,tools/measure/Scorer.Tests/**.cs,tools/measure/Acceptance/**.cs}]
 dotnet_diagnostic.CA1707.severity = none
 # Passing TestContext.CancellationToken to every HTTP call in a test adds noise without value in these short tests.
 dotnet_diagnostic.MSTEST0049.severity = none
