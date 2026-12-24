@@ -110,6 +110,7 @@ public sealed class DotnetStepsTests
         Assert.AreEqual("test", runner.Calls[1].Args[0]);
         Assert.IsTrue(runner.Calls.All(call => call.WorkingDirectory == work.Path));
         Assert.IsTrue(result.Compiles);
+        Assert.IsTrue(result.Completed);
         Assert.AreEqual(0, result.FailedTests.Count);
     }
 
@@ -140,6 +141,7 @@ public sealed class DotnetStepsTests
         var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
 
         Assert.IsFalse(result.Compiles);
+        Assert.IsFalse(result.Completed);
         Assert.AreEqual(1, result.CompileErrors.Count);
         Assert.AreEqual(0, result.FailedTests.Count);
         Assert.AreEqual(1, runner.Calls.Count, "tests must not run when the build fails");
@@ -157,6 +159,23 @@ public sealed class DotnetStepsTests
         var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
 
         Assert.IsTrue(result.Compiles);
+        Assert.IsTrue(result.Completed);
         CollectionAssert.AreEqual(ExpectedFailedTest, result.FailedTests.ToList());
+    }
+
+    [TestMethod]
+    public void Regression_TestRunPrintsNoSummary_ReturnsNotCompleted()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call => IsBuild(call) ? Ok(SampleLogs.BuildClean) : Failed("Test host process crashed"));
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsTrue(result.Compiles);
+        Assert.IsFalse(result.Completed);
+        Assert.AreEqual(0, result.FailedTests.Count);
     }
 }

@@ -2,8 +2,11 @@ namespace Measure.Scorer;
 
 internal sealed record BuildResult(bool Ok, int Warnings, IReadOnlyList<string> Errors);
 
-/// <summary>What the base tests did against the run's code. <paramref name="FailedTests"/> is empty when it did not compile.</summary>
-internal sealed record RegressionResult(bool Compiles, IReadOnlyList<string> CompileErrors, IReadOnlyList<string> FailedTests);
+/// <summary>
+/// What the base tests did against the run's code. <paramref name="Completed"/> is false when the tests did not run to a summary
+/// (it did not compile, or the test run printed none, for example after a test host crash); <paramref name="FailedTests"/> is then empty and says nothing.
+/// </summary>
+internal sealed record RegressionResult(bool Compiles, bool Completed, IReadOnlyList<string> CompileErrors, IReadOnlyList<string> FailedTests);
 
 /// <summary>Builds and tests a materialised run with the dotnet CLI. Always works in a folder it is given, never in the student's own.</summary>
 internal sealed class DotnetSteps(IProcessRunner runner)
@@ -44,8 +47,12 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         }
 
         var build = Build(workDir);
-        return build.Ok
-            ? new RegressionResult(true, [], Test(workDir)?.FailedTests ?? [])
-            : new RegressionResult(false, build.Errors, []);
+        if (!build.Ok)
+        {
+            return new RegressionResult(false, false, build.Errors, []);
+        }
+
+        var summary = Test(workDir);
+        return new RegressionResult(true, summary is not null, [], summary?.FailedTests ?? []);
     }
 }
