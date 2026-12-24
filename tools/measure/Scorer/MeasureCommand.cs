@@ -42,6 +42,13 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
                 $"start ref doesn't match the logged start ({(loggedStart is null ? "none" : Short(loggedStart))}); run measure.sh start {feature.Id}");
         }
 
+        // --seed replays the cases of a measurement to investigate them. Before the official measurement it would be a free peek.
+        if (args.Seed is not null && !log.HasOfficial(feature.Id, start))
+        {
+            throw new ScorerException(
+                $"{feature.Id} has no official measurement yet: measure once without --seed first; --seed is for investigating after the official measurement.");
+        }
+
         var seed = args.Seed ?? Random.Shared.Next(1, 100000);
         var tree = git.SnapshotTree();
 

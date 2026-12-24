@@ -306,10 +306,12 @@ public sealed class MeasureCommandTests
     {
         using var f = new Fixture();
         f.Acceptance = number => number == 3 ? Result(number, failed: 2, inputs: ["generated 4321 -> wrong"]) : Result(number);
+        f.Run();
+        f.Output.GetStringBuilder().Clear();
 
         f.Run(seed: 77);
 
-        var acceptance = f.Dotnet.Calls.Single(Fixture.IsAcceptance);
+        var acceptance = f.Dotnet.Calls.Last(Fixture.IsAcceptance);
         Assert.AreEqual("77", acceptance.Env!["MEASURE_SEED"]);
         var output = f.Output.ToString();
         StringAssert.Contains(output, "seed 77");
@@ -486,8 +488,10 @@ public sealed class MeasureCommandTests
     {
         using var f = new Fixture();
         var start = f.Repo.Git("rev-parse", "HEAD");
-        f.Run(seed: 1);
-        f.Run(seed: 2);
+        // Seed peeks without an official measurement, as a log from before --seed needed one has them.
+        var log = new RunLog(f.Home, new GitClient(f.Repo.Path, new ProcessRunner()));
+        log.Append(SampleReceipts.Partial(official: false) with { StartCommit = start, ExplicitSeed = true, Seed = 1 });
+        log.Append(SampleReceipts.Partial(official: false) with { StartCommit = start, ExplicitSeed = true, Seed = 2 });
         Assert.ThrowsExactly<ScorerException>(() => f.Start(), "a restart on the same commit after seed peeks needs --force");
         f.Start(force: true);
         f.Output.GetStringBuilder().Clear();
@@ -500,23 +504,40 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
-    public void Run_ExplicitSeed_NeverOfficialButLogged()
+    public void Run_SeedBeforeOfficialMeasurement_ReturnsTwoWithoutReceipt()
     {
         using var f = new Fixture();
 
-        f.Run(seed: 5);
+        var exit = f.Run(seed: 5);
 
-        StringAssert.StartsWith(f.Output.ToString(), "EXPLICIT SEED (doesn't count)");
-        var receipt = f.SingleReceipt();
-        Assert.IsFalse(receipt.Official);
-        Assert.IsTrue(receipt.ExplicitSeed);
-        Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"));
-        StringAssert.Contains(File.ReadAllText(Path.Combine(f.MeasureFolder, "log.jsonl")), "\"explicitSeed\":true");
+        Assert.AreEqual(2, exit);
+        StringAssert.Contains(
+            f.Error.ToString(), "measure once without --seed first; --seed is for investigating after the official measurement");
+        Assert.AreEqual(string.Empty, f.Output.ToString());
+        Assert.IsFalse(f.MeasurementLogged());
+        Assert.IsEmpty(f.Dotnet.Calls, "no peek at the score");
 
-        f.Output.GetStringBuilder().Clear();
         f.Run();
 
-        Assert.IsFalse(f.Output.ToString().Contains("doesn't count", StringComparison.Ordinal), "the first measurement without a seed is official");
+        Assert.IsTrue(f.SingleReceipt().Official, "the first measurement without a seed is still official");
+    }
+
+    [TestMethod]
+    public void Run_ExplicitSeedAfterOfficial_NeverOfficialButLogged()
+    {
+        using var f = new Fixture();
+        f.Run();
+        var official = f.Repo.Git("for-each-ref", "refs/measure/result");
+        f.Output.GetStringBuilder().Clear();
+
+        var exit = f.Run(seed: 5);
+
+        Assert.AreEqual(0, exit, f.Error.ToString());
+        StringAssert.StartsWith(f.Output.ToString(), "EXPLICIT SEED (doesn't count)");
+        var log = File.ReadAllLines(Path.Combine(f.MeasureFolder, "log.jsonl"));
+        StringAssert.Contains(log[^1], "\"explicitSeed\":true");
+        StringAssert.Contains(log[^1], "\"official\":false");
+        Assert.AreEqual(official, f.Repo.Git("for-each-ref", "refs/measure/result"), "the official result stays");
     }
 
     [TestMethod]

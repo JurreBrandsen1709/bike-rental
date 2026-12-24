@@ -23,7 +23,7 @@ internal static class Program
           measure compare --x <receipt>... --y <receipt>...
 
         start refuses to replace a start that was never measured; --force does it anyway, and the next receipt says so.
-        A measurement with --seed never counts: use it to investigate failing cases.
+        A measurement with --seed never counts and needs an official measurement first: use it to investigate failing cases.
         """;
 
     private const string HomeVariable = "MEASURE_HOME";
