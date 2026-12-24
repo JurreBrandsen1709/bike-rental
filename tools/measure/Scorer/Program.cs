@@ -37,6 +37,7 @@ internal static class Program
             {
                 StartCommand start => Start(start),
                 MeasureCommandArgs measure => Measure(measure),
+                CompareCommand compare => Compare(compare),
                 var other => NotImplemented(other),
             };
         }
@@ -66,6 +67,12 @@ internal static class Program
         var git = new GitClient(command.Repo, runner);
         var log = new RunLog(Home(), git);
         return new MeasureCommand(git, new DotnetSteps(runner), log, Console.Out, Console.Error).Run(command);
+    }
+
+    private static int Compare(CompareCommand command)
+    {
+        Console.Out.Write(Comparer.Compare([.. command.X.Select(Comparer.ReadReceipt)], [.. command.Y.Select(Comparer.ReadReceipt)]));
+        return 0;
     }
 
     private static int NotImplemented(Command command)

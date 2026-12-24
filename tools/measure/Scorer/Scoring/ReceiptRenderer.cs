@@ -104,11 +104,15 @@ internal static class ReceiptRenderer
         rows.Add(("Deductions", Points(-receipt.Deductions.Sum(d => d.Points))));
         foreach (var d in receipt.Deductions)
         {
-            var what = Labels.TryGetValue(d.Rule, out var label) ? $"{label}: {d.Detail}" : d.Detail;
+            var what = Described(d);
             var where = d.Location is null ? string.Empty : " in " + d.Location;
             rows.Add(($"  {(d.Points < 0 ? "+" : Minus)} {what}{where}", Points(-d.Points)));
         }
     }
+
+    /// <summary>What a deduction found, with the rule's label in front when the detail does not say it by itself (no location).</summary>
+    internal static string Described(Deduction deduction) =>
+        Labels.TryGetValue(deduction.Rule, out var label) ? $"{label}: {deduction.Detail}" : deduction.Detail;
 
     private static string Info(Receipt r)
     {
