@@ -1,0 +1,52 @@
+namespace Measure.Scorer.Tests;
+
+[TestClass]
+public sealed class ProgramArgsTests
+{
+    [TestMethod]
+    public void ParseArgs_MeasureWithSeed_ReturnsMeasureCommand()
+    {
+        var command = Program.ParseArgs(
+            ["measure", "F2", "--repo", "/r", "--scorer-dir", "/s", "--scorer-commit", "abc1234", "--seed", "48213"]);
+
+        Assert.AreEqual(new MeasureCommandArgs("F2", "/r", "/s", "abc1234", 48213), command);
+    }
+
+    [TestMethod]
+    public void ParseArgs_StartWithAt_ReturnsStartCommandWithAt()
+    {
+        var command = Program.ParseArgs(["start", "F2", "--repo", "/r", "--at", "start/F2"]);
+
+        Assert.AreEqual(new StartCommand("F2", "/r", "start/F2"), command);
+    }
+
+    [TestMethod]
+    public void ParseArgs_CompareTwoFiles_PutsOneOnEachSide()
+    {
+        var command = Program.ParseArgs(["compare", "x.json", "y.json"]);
+
+        var compare = Assert.IsInstanceOfType<CompareCommand>(command);
+        string[] expectedX = ["x.json"];
+        string[] expectedY = ["y.json"];
+        CollectionAssert.AreEqual(expectedX, compare.X.ToArray());
+        CollectionAssert.AreEqual(expectedY, compare.Y.ToArray());
+    }
+
+    [TestMethod]
+    public void ParseArgs_CompareWithSides_ReadsBothLists()
+    {
+        var command = Program.ParseArgs(["compare", "--x", "a", "b", "--y", "c"]);
+
+        var compare = Assert.IsInstanceOfType<CompareCommand>(command);
+        string[] expectedX = ["a", "b"];
+        string[] expectedY = ["c"];
+        CollectionAssert.AreEqual(expectedX, compare.X.ToArray());
+        CollectionAssert.AreEqual(expectedY, compare.Y.ToArray());
+    }
+
+    [TestMethod]
+    public void ParseArgs_MissingRepo_ThrowsUsageException()
+    {
+        Assert.ThrowsExactly<UsageException>(() => Program.ParseArgs(["start", "F2"]));
+    }
+}
