@@ -395,9 +395,27 @@ public sealed class MeasureCommandTests
 
         f.Run();
 
-        StringAssert.Contains(f.Output.ToString(), $"Info: start moved over an unmeasured run (previous start {first[..7]})");
+        StringAssert.Contains(f.Output.ToString(), $"Info: start moved over an unmeasured run (previous start {first[..7]}, 0 measurements)");
         Assert.IsTrue(f.SingleReceipt().Official, "only an info line, the run still counts");
         Assert.AreEqual(21, f.SingleReceipt().Score);
+    }
+
+    [TestMethod]
+    public void Run_ForcedRestartOverSeedPeeks_ShowsNoteWithMeasurementCount()
+    {
+        using var f = new Fixture();
+        var start = f.Repo.Git("rev-parse", "HEAD");
+        f.Run(seed: 1);
+        f.Run(seed: 2);
+        Assert.ThrowsExactly<ScorerException>(() => f.Start(), "a restart on the same commit after seed peeks needs --force");
+        f.Start(force: true);
+        f.Output.GetStringBuilder().Clear();
+
+        f.Run();
+
+        var output = f.Output.ToString();
+        StringAssert.Contains(output, $"Info: start moved over an unmeasured run (previous start {start[..7]}, 2 measurements)");
+        StringAssert.Contains(output, "Info: start was forced");
     }
 
     [TestMethod]

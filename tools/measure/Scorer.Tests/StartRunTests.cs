@@ -35,7 +35,7 @@ public sealed class StartRunTests
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
 
         Assert.AreEqual(f.Second, f.Git.ReadStart("F2"));
-        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2"));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousRun("F2")?.Start);
     }
 
     [TestMethod]
@@ -48,11 +48,11 @@ public sealed class StartRunTests
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second));
 
         Assert.AreEqual(f.Second, f.Git.ReadStart("F2"));
-        Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2"));
+        Assert.IsNull(f.Log.UnmeasuredPreviousRun("F2"));
     }
 
     [TestMethod]
-    public void Run_SameCommitAgain_IsAllowed()
+    public void Run_SameCommitAgainBeforeAnyMeasurement_IsAllowed()
     {
         using var f = new Fixture();
         f.Start(new StartCommand("F2", f.Repo.Path, null));
@@ -60,7 +60,43 @@ public sealed class StartRunTests
         f.Start(new StartCommand("F2", f.Repo.Path, null));
 
         Assert.AreEqual(f.First, f.Git.ReadStart("F2"));
-        Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2"));
+        Assert.IsNull(f.Log.UnmeasuredPreviousRun("F2"));
+        Assert.IsFalse(f.Log.StartForced("F2"));
+    }
+
+    [TestMethod]
+    public void Run_SameCommitAfterSeedPeeks_RequiresForce()
+    {
+        using var f = new Fixture();
+        f.Start(new StartCommand("F2", f.Repo.Path, null));
+        f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.First, Official = false, ExplicitSeed = true, Seed = 1 });
+        f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.First, Official = false, ExplicitSeed = true, Seed = 2 });
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, null)));
+
+        StringAssert.Contains(ex.Message, "2 measurements but no official one");
+        StringAssert.Contains(ex.Message, "--force");
+        f.Start(new StartCommand("F2", f.Repo.Path, null, Force: true));
+        Assert.AreEqual((f.First, 2), f.Log.UnmeasuredPreviousRun("F2"));
+        Assert.IsTrue(f.Log.StartForced("F2"));
+    }
+
+    [TestMethod]
+    public void Run_OtherCommitAfterSeedPeeksInRepeatRun_RequiresForce()
+    {
+        using var f = new Fixture();
+        f.Start(new StartCommand("F2", f.Repo.Path, null));
+        var official = SampleReceipts.Partial() with { StartCommit = f.First, Official = true };
+        f.Log.SaveOfficial(official);
+        f.Log.Append(official);
+        f.Start(new StartCommand("F2", f.Repo.Path, null, Force: true));
+        f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.First, Official = false, ExplicitSeed = true, Seed = 1 });
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, f.Second)));
+
+        StringAssert.Contains(ex.Message, "1 measurement but no official one");
+        f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
+        Assert.AreEqual((f.First, 1), f.Log.UnmeasuredPreviousRun("F2"));
     }
 
     [TestMethod]
@@ -74,7 +110,7 @@ public sealed class StartRunTests
 
         StringAssert.Contains(ex.Message, "never measured");
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
-        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2"));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousRun("F2")?.Start);
     }
 
     [TestMethod]
@@ -115,7 +151,7 @@ public sealed class StartRunTests
 
         StringAssert.Contains(ex.Message, $"already has a start ({f.First[..7]}) that was never measured");
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
-        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2"));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousRun("F2")?.Start);
         Assert.IsTrue(f.Log.StartForced("F2"));
     }
 

@@ -59,8 +59,11 @@ internal sealed class RunLog(string home, GitClient git)
         return path;
     }
 
-    /// <summary>Records that <paramref name="start"/> became the start of <paramref name="feature"/>, replacing <paramref name="previous"/>.</summary>
-    public void AppendStart(string feature, string start, string? previous, bool forced, bool replacedUnmeasured)
+    /// <summary>
+    /// Records that <paramref name="start"/> became the start of <paramref name="feature"/>, replacing <paramref name="previous"/>.
+    /// <paramref name="replacedMeasurements"/> is the number of measurements in the run it replaced without an official one.
+    /// </summary>
+    public void AppendStart(string feature, string start, string? previous, bool forced, bool replacedUnmeasured, int replacedMeasurements = 0)
     {
         Directory.CreateDirectory(Folder);
         Write(new LogEntry(StartKind, DateTimeOffset.UtcNow, feature, start)
@@ -68,8 +71,12 @@ internal sealed class RunLog(string home, GitClient git)
             Previous = previous,
             Forced = forced,
             ReplacedUnmeasured = replacedUnmeasured,
+            Measurements = replacedUnmeasured ? replacedMeasurements : null,
         });
     }
+
+    /// <summary>All measurements of the feature's current run (since its latest start event), official or not, seeds included.</summary>
+    public int MeasurementsInCurrentRun(string feature) => CurrentRun(feature).Count();
 
     /// <summary>Earlier measurements of the current run whose code differed from <paramref name="tree"/>.</summary>
     public int CountEarlier(string feature, string tree) =>
@@ -78,7 +85,10 @@ internal sealed class RunLog(string home, GitClient git)
     /// <summary>The log has an official measurement for the current run of the feature (also when the result ref has gone).</summary>
     public bool HasOfficialEntry(string feature) => CurrentRun(feature).Any(entry => entry.Official == true);
 
-    /// <summary>The run that began at <paramref name="start"/> has an official result, by its result ref or by the log.</summary>
+    /// <summary>
+    /// The result ref holds an official receipt for <paramref name="start"/> (from any run that began there, not only the current one),
+    /// or the log has an official measurement in the feature's current run, whatever start that measurement names.
+    /// </summary>
     public bool HasOfficial(string feature, string start) => TryReadOfficial(feature, start, out _) || HasOfficialEntry(feature);
 
     /// <summary>The start of the feature's latest start event, or null when the log has none.</summary>
@@ -87,9 +97,14 @@ internal sealed class RunLog(string home, GitClient git)
     /// <summary>The feature's latest start was made with --force.</summary>
     public bool StartForced(string feature) => LatestStartEvent(feature)?.Forced == true;
 
-    /// <summary>The start that the feature's latest start replaced, when that one was never measured; otherwise null.</summary>
-    public string? UnmeasuredPreviousStart(string feature) =>
-        LatestStartEvent(feature) is { ReplacedUnmeasured: true } started ? started.Previous : null;
+    /// <summary>
+    /// The run that the feature's latest start replaced without an official measurement (its start and how many measurements it had);
+    /// otherwise null.
+    /// </summary>
+    public (string Start, int Measurements)? UnmeasuredPreviousRun(string feature) =>
+        LatestStartEvent(feature) is { ReplacedUnmeasured: true, Previous: { } previous } started
+            ? (previous, started.Measurements ?? 0)
+            : null;
 
     /// <summary>Scores of the official measurements of the feature's earlier runs (any start), oldest first.</summary>
     public IReadOnlyList<(int Score, int Max)> EarlierOfficialRuns(string feature)
@@ -202,5 +217,7 @@ internal sealed class RunLog(string home, GitClient git)
         public bool? Forced { get; init; }
 
         public bool? ReplacedUnmeasured { get; init; }
+
+        public int? Measurements { get; init; }
     }
 }

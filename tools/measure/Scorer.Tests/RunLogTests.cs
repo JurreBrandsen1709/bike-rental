@@ -171,6 +171,30 @@ public sealed class RunLogTests
     }
 
     [TestMethod]
+    public void MeasurementsInCurrentRun_MeasurementsBeforeLatestStartAndOtherFeatures_NotCounted()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.AppendStart("F2", SampleReceipts.Start, null, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial());
+            log.AppendStart("F2", SampleReceipts.Start, SampleReceipts.Start, forced: false, replacedUnmeasured: false);
+            Assert.AreEqual(0, log.MeasurementsInCurrentRun("F2"));
+
+            log.Append(SampleReceipts.Partial() with { ExplicitSeed = true, Seed = 1 });
+            log.Append(SampleReceipts.Partial() with { ExplicitSeed = true, Seed = 2 });
+            log.Append(SampleReceipts.Partial() with { Feature = "F1" });
+
+            Assert.AreEqual(2, log.MeasurementsInCurrentRun("F2"));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void CountEarlier_MeasurementsBeforeLatestStart_NotCounted()
     {
         var home = NewHome();
@@ -190,18 +214,18 @@ public sealed class RunLogTests
     }
 
     [TestMethod]
-    public void UnmeasuredPreviousStart_LatestStartReplacedUnmeasured_ReturnsPrevious()
+    public void UnmeasuredPreviousRun_LatestStartReplacedUnmeasured_ReturnsPreviousAndCount()
     {
         var home = NewHome();
         try
         {
             var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
             log.AppendStart("F2", "old", null, forced: false, replacedUnmeasured: false);
-            log.AppendStart("F2", SampleReceipts.Start, "old", forced: true, replacedUnmeasured: true);
+            log.AppendStart("F2", SampleReceipts.Start, "old", forced: true, replacedUnmeasured: true, replacedMeasurements: 3);
 
-            Assert.AreEqual("old", log.UnmeasuredPreviousStart("F2"));
+            Assert.AreEqual(("old", 3), log.UnmeasuredPreviousRun("F2"));
             Assert.IsTrue(log.StartForced("F2"));
-            Assert.IsNull(log.UnmeasuredPreviousStart("F1"));
+            Assert.IsNull(log.UnmeasuredPreviousRun("F1"));
             Assert.IsFalse(log.StartForced("F1"));
         }
         finally

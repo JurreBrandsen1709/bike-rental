@@ -118,9 +118,10 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             notes.Add("start was forced");
         }
 
-        if (log.UnmeasuredPreviousStart(feature) is { } previous)
+        if (log.UnmeasuredPreviousRun(feature) is { } previous)
         {
-            notes.Add($"start moved over an unmeasured run (previous start {Short(previous)})");
+            notes.Add(
+                $"start moved over an unmeasured run (previous start {Short(previous.Start)}, {StartRun.Plural(previous.Measurements, "measurement")})");
         }
 
         var earlierRuns = log.EarlierOfficialRuns(feature);
