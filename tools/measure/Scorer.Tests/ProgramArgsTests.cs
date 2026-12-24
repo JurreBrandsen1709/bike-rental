@@ -49,4 +49,30 @@ public sealed class ProgramArgsTests
     {
         Assert.ThrowsExactly<UsageException>(() => Program.ParseArgs(["start", "F2"]));
     }
+
+    [TestMethod]
+    public void ParseArgs_NegativeSeedUnderCultureWithOtherMinusSign_ParsesInvariant()
+    {
+        var culture = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        culture.NumberFormat.NegativeSign = "~";
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = culture;
+        try
+        {
+            var command = Program.ParseArgs(["measure", "F2", "--repo", "/r", "--scorer-dir", "/s", "--scorer-commit", "abc", "--seed", "-5"]);
+
+            Assert.AreEqual(-5, Assert.IsInstanceOfType<MeasureCommandArgs>(command).Seed);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [TestMethod]
+    public void ParseArgs_SeedNotANumber_ThrowsUsageException()
+    {
+        Assert.ThrowsExactly<UsageException>(() =>
+            Program.ParseArgs(["measure", "F2", "--repo", "/r", "--scorer-dir", "/s", "--scorer-commit", "abc", "--seed", "12a"]));
+    }
 }

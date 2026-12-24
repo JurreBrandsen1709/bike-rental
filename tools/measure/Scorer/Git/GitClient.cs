@@ -31,6 +31,32 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
         Git(["update-ref", "-d", ResultRefPrefix + feature]);
     }
 
+    /// <summary>
+    /// Stores <paramref name="content"/> as a git object and points refs/measure/result/&lt;feature&gt; at it, so the official result
+    /// lives next to the start ref and survives a deleted log. Written from a temp file because the process runner has no stdin.
+    /// </summary>
+    internal void WriteResult(string feature, string content)
+    {
+        var file = Path.Combine(Path.GetTempPath(), "measure-result-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(file, content);
+            var blob = Git(["hash-object", "-w", "--no-filters", "--", file]).Trim();
+            Git(["update-ref", ResultRefPrefix + feature, blob]);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    /// <summary>The content stored by <see cref="WriteResult"/>, or null when this feature has no result since its start.</summary>
+    internal string? ReadResult(string feature)
+    {
+        var result = Run(["cat-file", "blob", ResultRefPrefix + feature]);
+        return result.ExitCode == 0 ? result.StdOut : null;
+    }
+
     internal string? ReadStart(string feature)
     {
         var result = Run(["rev-parse", "--verify", "--quiet", StartRef(feature) + "^{commit}"]);

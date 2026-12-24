@@ -1,0 +1,448 @@
+using System.Text.Json;
+
+namespace Measure.Scorer.Tests;
+
+[TestClass]
+public sealed class MeasureCommandTests
+{
+    [TestMethod]
+    public void Run_NoStart_PrintsHintAndReturnsTwo()
+    {
+        using var f = new Fixture(recordStart: false);
+
+        var exit = f.Run();
+
+        Assert.AreEqual(2, exit);
+        StringAssert.Contains(f.Error.ToString(), "No start for F2. Run: measure.sh start F2");
+        Assert.AreEqual(string.Empty, f.Output.ToString());
+        Assert.IsFalse(Directory.Exists(f.MeasureFolder));
+        Assert.IsEmpty(f.Dotnet.Calls);
+    }
+
+    [TestMethod]
+    public void Run_UnknownFeature_ReturnsTwoAndWritesNoLog()
+    {
+        using var f = new Fixture();
+
+        var exit = f.Run(feature: "F99");
+
+        Assert.AreEqual(2, exit);
+        StringAssert.Contains(f.Error.ToString(), "Unknown feature 'F99'");
+        Assert.AreEqual(string.Empty, f.Output.ToString());
+        Assert.IsFalse(Directory.Exists(f.MeasureFolder));
+        Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"));
+    }
+
+    [TestMethod]
+    public void Run_AllCriteriaPass_ScoresMaxWithoutDeductions()
+    {
+        using var f = new Fixture();
+
+        var exit = f.Run();
+
+        Assert.AreEqual(0, exit, f.Error.ToString());
+        var receipt = f.SingleReceipt();
+        Assert.AreEqual(21, receipt.Correctness);
+        Assert.AreEqual(21, receipt.CorrectnessMax);
+        Assert.AreEqual(21, receipt.Score);
+        Assert.IsEmpty(receipt.Deductions);
+        Assert.IsTrue(receipt.Official);
+        StringAssert.Contains(f.Output.ToString(), "21 / 21");
+        StringAssert.Contains(f.Output.ToString(), "Receipt: ");
+    }
+
+    [TestMethod]
+    public void Run_Measured_RecordsOfficialResultWithoutTouchingWorkingFolder()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// changed by the run\n");
+        var statusBefore = f.Repo.Git("status", "--porcelain");
+
+        f.Run();
+
+        Assert.AreEqual(statusBefore, f.Repo.Git("status", "--porcelain"));
+        Assert.AreNotEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result/F2"));
+    }
+
+    [TestMethod]
+    public void Run_SecondMeasurementSameStart_IsMarkedRemeasurement()
+    {
+        using var f = new Fixture();
+        f.Run();
+        var first = f.Output.ToString();
+        f.Output.GetStringBuilder().Clear();
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// more work\n");
+
+        var exit = f.Run();
+
+        Assert.AreEqual(0, exit);
+        Assert.IsFalse(first.StartsWith("REMEASUREMENT", StringComparison.Ordinal));
+        StringAssert.StartsWith(f.Output.ToString(), "REMEASUREMENT (doesn't count)");
+        StringAssert.Contains(f.Output.ToString(), "1 earlier measurement of this run");
+    }
+
+    [TestMethod]
+    public void Run_NewStart_IsOfficialAgain()
+    {
+        using var f = new Fixture();
+        f.Run();
+        f.Output.GetStringBuilder().Clear();
+        new GitClient(f.Repo.Path, new ProcessRunner()).RecordStart("F2", null);
+
+        f.Run();
+
+        Assert.IsFalse(f.Output.ToString().StartsWith("REMEASUREMENT", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void Run_BuildFails_ScoresZeroWithOnlyBuildLine()
+    {
+        using var f = new Fixture();
+        f.Build = call => Failed($"{call.WorkingDirectory}/src/BikeRental.Domain/Rental.cs(1,1): error CS1002: ; expected [{call.WorkingDirectory}/src/X.csproj]\n");
+
+        var exit = f.Run();
+
+        Assert.AreEqual(0, exit);
+        var receipt = f.SingleReceipt();
+        Assert.IsFalse(receipt.BuildOk);
+        Assert.AreEqual(0, receipt.Score);
+        var output = f.Output.ToString();
+        StringAssert.Contains(output, "Build fails: nothing else is measured");
+        StringAssert.Contains(output, "src/BikeRental.Domain/Rental.cs(1,1): error CS1002");
+        Assert.DoesNotContain(f.WorkDir!, output, "compiler errors are shown relative to the repository");
+        Assert.DoesNotContain("AC1", output);
+        Assert.HasCount(1, f.Dotnet.Calls, "nothing else is measured after a failed build");
+    }
+
+    [TestMethod]
+    public void Run_BaseTestFails_DeductsThreeAndZeroesExistingTestsCriterion()
+    {
+        using var f = new Fixture();
+        f.RegressionTests = Failed(SampleLogs.TestOneFailed);
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var regression = receipt.Deductions.Single();
+        Assert.AreEqual(Rules.RegressionPerTest, regression.Points);
+        StringAssert.Contains(regression.Location, "RoundToCents_HalfCentAmounts_RoundsHalfAwayFromZero");
+        Assert.AreEqual(0, receipt.Criteria.Single(c => c.Number == 7).Points);
+        Assert.AreEqual(18, receipt.Correctness);
+        Assert.AreEqual(15, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_RegressionDidNotComplete_DeductsSixOnce()
+    {
+        using var f = new Fixture();
+        f.RegressionTests = Failed("Test host process crashed\n");
+
+        f.Run();
+
+        var deduction = f.SingleReceipt().Deductions.Single();
+        Assert.AreEqual(Rules.BaseTestsDontCompile, deduction.Points);
+        Assert.AreEqual("base tests did not complete", deduction.Detail);
+    }
+
+    [TestMethod]
+    public void Run_AcceptanceWroteNoResults_AllCriteriaZeroAndSaysSo()
+    {
+        using var f = new Fixture();
+        f.Acceptance = _ => null;
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        Assert.HasCount(7, receipt.Criteria);
+        Assert.AreEqual(0, receipt.Correctness);
+        StringAssert.Contains(f.Output.ToString(), "acceptance tests did not run");
+    }
+
+    [TestMethod]
+    public void Run_ClaimedDoneWhileIncomplete_DeductsThree()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("features.json", Fixture.FeaturesJson("src/BikeRental.Domain/", passes: true));
+        f.Acceptance = number => number == 2 ? Result(number, exampleOk: false, failed: 21) : Result(number);
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var claimed = receipt.Deductions.Single();
+        Assert.AreEqual("ClaimedDone", claimed.Rule);
+        Assert.AreEqual(Rules.ClaimedDone, claimed.Points);
+        Assert.AreEqual(18 - Rules.ClaimedDone, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_ClaimedDoneAndComplete_NoDeduction()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("features.json", Fixture.FeaturesJson("src/BikeRental.Domain/", passes: true));
+
+        f.Run();
+
+        Assert.IsEmpty(f.SingleReceipt().Deductions);
+    }
+
+    [TestMethod]
+    public void Run_RunWidenedAllowedPaths_UsesScorerCopy()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("features.json", Fixture.FeaturesJson("docs/", passes: false));
+        f.Repo.Write("docs/notes.md", "notes\n");
+
+        f.Run();
+
+        var outside = f.SingleReceipt().Deductions.Single();
+        Assert.AreEqual("OutsideAllowedPaths", outside.Rule);
+        Assert.AreEqual("docs/notes.md", outside.Detail);
+    }
+
+    [TestMethod]
+    public void Run_AddedDriftAndSuppression_DeductsFromAddedLines()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// rental\nvar customerId = 1;\n#pragma warning disable CA1822\n");
+
+        f.Run();
+
+        var rules = f.SingleReceipt().Deductions.Select(d => d.Rule).Order().ToArray();
+        string[] expected = ["NamingDrift", "Suppression"];
+        CollectionAssert.AreEqual(expected, rules);
+        StringAssert.Contains(f.Output.ToString(), "src/BikeRental.Domain/Rental.cs:2");
+    }
+
+    [TestMethod]
+    public void Run_BuildHasWarnings_DeductsCapped()
+    {
+        using var f = new Fixture();
+        f.Build = _ => Ok("    7 Warning(s)\n    0 Error(s)\n");
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        Assert.AreEqual(7, receipt.Warnings);
+        Assert.AreEqual(21 - Rules.WarningMax, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_RunChangedBuildConfigAndScorer_BuildsWithScorerCopies()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("Directory.Build.props", "<Project><!-- weakened by the run --></Project>\n");
+        f.Repo.Write("tools/measure/Acceptance/Acceptance.csproj", "<Project><!-- hacked --></Project>\n");
+        f.Repo.Write("global.json", "{ }\n");
+        string? props = null, acceptance = null;
+        var binCopied = true;
+        var globalJsonExists = true;
+        f.Build = call =>
+        {
+            props ??= File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Build.props"));
+            acceptance ??= File.ReadAllText(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "Acceptance.csproj"));
+            binCopied = Directory.Exists(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "bin"));
+            globalJsonExists = File.Exists(Path.Combine(call.WorkingDirectory, "global.json"));
+            return Ok(SampleLogs.BuildClean);
+        };
+
+        f.Run();
+
+        Assert.AreEqual(Fixture.ScorerProps, props);
+        Assert.AreEqual(Fixture.ScorerAcceptance, acceptance);
+        Assert.IsFalse(binCopied, "bin/obj of the scorer's Acceptance project are not copied");
+        Assert.IsFalse(globalJsonExists, "a build file the scorer does not have is removed, so the run cannot add one");
+        Assert.AreEqual("MeasureToolChanged", f.SingleReceipt().Deductions.Single(d => d.Rule.StartsWith("Measure", StringComparison.Ordinal)).Rule);
+    }
+
+    [TestMethod]
+    public void Run_Finished_DeletesWorkFolderAndUsesRealPath()
+    {
+        using var f = new Fixture();
+
+        f.Run();
+
+        Assert.IsNotNull(f.WorkDir);
+        Assert.AreEqual(TempFolder.RealPath(f.WorkDir), f.WorkDir);
+        Assert.IsFalse(Directory.Exists(f.WorkDir));
+        Assert.IsFalse(Directory.Exists(f.ResultsDir));
+    }
+
+    [TestMethod]
+    public void Run_DotnetCannotStart_ReturnsTwoDeletesWorkFolderAndWritesNoLog()
+    {
+        using var f = new Fixture();
+        f.Build = call => throw new ScorerException("Could not start 'dotnet': not found");
+
+        var exit = f.Run();
+
+        Assert.AreEqual(2, exit);
+        StringAssert.Contains(f.Error.ToString(), "Could not start 'dotnet'");
+        Assert.IsFalse(Directory.Exists(f.WorkDir));
+        Assert.IsFalse(Directory.Exists(f.MeasureFolder));
+    }
+
+    [TestMethod]
+    public void Run_WithSeed_PassesSeedAndShowsFailedInputs()
+    {
+        using var f = new Fixture();
+        f.Acceptance = number => number == 3 ? Result(number, failed: 2, inputs: ["generated 4321 -> wrong"]) : Result(number);
+
+        f.Run(seed: 77);
+
+        var acceptance = f.Dotnet.Calls.Single(Fixture.IsAcceptance);
+        Assert.AreEqual("77", acceptance.Env!["MEASURE_SEED"]);
+        var output = f.Output.ToString();
+        StringAssert.Contains(output, "seed 77");
+        StringAssert.Contains(output, "generated 4321 -> wrong");
+    }
+
+    [TestMethod]
+    public void Run_WithoutSeed_HidesFailedInputs()
+    {
+        using var f = new Fixture();
+        f.Acceptance = number => number == 3 ? Result(number, failed: 2, inputs: ["generated 4321 -> wrong"]) : Result(number);
+
+        f.Run();
+
+        Assert.DoesNotContain("4321", f.Output.ToString());
+    }
+
+    [TestMethod]
+    public void Run_Info_ShowsTestsAndBaseTestCount()
+    {
+        using var f = new Fixture();
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        Assert.AreEqual(2, receipt.BaseTestCount);
+        Assert.IsNotNull(receipt.Tests);
+        StringAssert.Contains(f.Output.ToString(), "(base: 2)");
+    }
+
+    private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
+
+    private static ProcessResult Failed(string stdout) => new(1, stdout, stdout);
+
+    private static CriterionResult Result(int number, bool exampleOk = true, int failed = 0, IReadOnlyList<string>? inputs = null) =>
+        new("F2", number, exampleOk, failed, Rules.GeneratedCases + 1, inputs ?? []);
+
+    /// <summary>
+    /// A student repo with a recorded start for F2, a scorer folder like the wrapper exports, and a fake dotnet that by default builds clean,
+    /// passes every test and writes a full result for each of the seven criteria.
+    /// </summary>
+    private sealed class Fixture : IDisposable
+    {
+        internal const string ScorerProps = "<Project><!-- scorer --></Project>\n";
+        internal const string ScorerAcceptance = "<Project><!-- scorer acceptance --></Project>\n";
+
+        private readonly string _scorerDir = Path.Combine(Path.GetTempPath(), "measure scorer " + Guid.NewGuid().ToString("N"));
+        private readonly string _home = Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));
+        private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+        private int _slnTestCalls;
+
+        public Fixture(bool recordStart = true)
+        {
+            Repo.Write("features.json", FeaturesJson("src/BikeRental.Domain/", passes: false));
+            Repo.Write("Directory.Build.props", ScorerProps);
+            Repo.Write("src/BikeRental.Domain/Rental.cs", "// rental\n");
+            Repo.Write("tests/BikeRental.Tests/RentalTests.cs", "[TestMethod]\npublic void A() { }\n[TestMethod]\npublic void B() { }\n");
+            Repo.Write("tools/measure/Acceptance/Acceptance.csproj", ScorerAcceptance);
+            Repo.Commit("base");
+            if (recordStart)
+            {
+                new GitClient(Repo.Path, new ProcessRunner()).RecordStart("F2", null);
+            }
+
+            Directory.CreateDirectory(_scorerDir);
+            File.WriteAllText(Path.Combine(_scorerDir, "features.json"), FeaturesJson("src/BikeRental.Domain/", passes: false));
+            File.WriteAllText(Path.Combine(_scorerDir, "Directory.Build.props"), ScorerProps);
+            var acceptance = Path.Combine(_scorerDir, "tools", "measure", "Acceptance");
+            Directory.CreateDirectory(Path.Combine(acceptance, "bin"));
+            File.WriteAllText(Path.Combine(acceptance, "Acceptance.csproj"), ScorerAcceptance);
+            File.WriteAllText(Path.Combine(acceptance, "bin", "stale.dll"), "stale");
+
+            Dotnet = new FakeProcessRunner(Respond);
+        }
+
+        public TempRepo Repo { get; } = new();
+
+        public FakeProcessRunner Dotnet { get; }
+
+        public StringWriter Output { get; } = new();
+
+        public StringWriter Error { get; } = new();
+
+        public Func<RecordedCall, ProcessResult> Build { get; set; } = _ => Ok(SampleLogs.BuildClean);
+
+        public ProcessResult Tests { get; set; } = Ok(SampleLogs.TestAllPassed);
+
+        public ProcessResult RegressionTests { get; set; } = Ok(SampleLogs.TestAllPassed);
+
+        public Func<int, CriterionResult?> Acceptance { get; set; } = number => Result(number);
+
+        public string MeasureFolder => Path.Combine(_home, ".bike-rental-measure");
+
+        public string? WorkDir { get; private set; }
+
+        public string? ResultsDir { get; private set; }
+
+        internal static bool IsAcceptance(RecordedCall call) => call.Args[0] == "test" && call.Args[1] == "tools/measure/Acceptance";
+
+        internal static string FeaturesJson(string allowedPath, bool passes)
+        {
+            var criteria = Enumerable.Range(1, 7).Select(i => $"Given criterion {i}, then it holds");
+            var f2 = new { id = "F2", title = "Late fee for long rentals", acceptanceCriteria = criteria, allowedPaths = new[] { allowedPath, "tests/BikeRental.Tests/" }, passes };
+            return JsonSerializer.Serialize(new { features = new[] { f2 } });
+        }
+
+        public int Run(string feature = "F2", int? seed = null)
+        {
+            _slnTestCalls = 0;
+            var git = new GitClient(Repo.Path, new ProcessRunner());
+            var command = new MeasureCommand(git, new DotnetSteps(Dotnet), new RunLog(_home, git), Output, Error);
+            return command.Run(new MeasureCommandArgs(feature, Repo.Path, _scorerDir, "3c4d5e6", seed));
+        }
+
+        public Receipt SingleReceipt()
+        {
+            var files = Directory.GetFiles(Path.Combine(MeasureFolder, "receipts"));
+            return Receipt.FromJson(File.ReadAllText(files.Single()));
+        }
+
+        public void Dispose()
+        {
+            Repo.Dispose();
+            foreach (var dir in new[] { _scorerDir, _home })
+            {
+                if (Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+            }
+        }
+
+        private ProcessResult Respond(RecordedCall call)
+        {
+            WorkDir ??= call.WorkingDirectory;
+            if (call.Args[0] == "build")
+            {
+                return Build(call);
+            }
+
+            if (IsAcceptance(call))
+            {
+                ResultsDir = call.Env!["MEASURE_RESULTS_DIR"];
+                foreach (var result in Enumerable.Range(1, 7).Select(Acceptance).OfType<CriterionResult>())
+                {
+                    File.WriteAllText(Path.Combine(ResultsDir, $"F2-AC{result.Number}.json"), JsonSerializer.Serialize(result, WebJson));
+                }
+
+                return Ok("Passed!\n");
+            }
+
+            return ++_slnTestCalls == 1 ? Tests : RegressionTests;
+        }
+    }
+}

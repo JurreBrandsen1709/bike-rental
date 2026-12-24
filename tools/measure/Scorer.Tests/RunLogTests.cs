@@ -1,0 +1,135 @@
+namespace Measure.Scorer.Tests;
+
+[TestClass]
+public sealed class RunLogTests
+{
+    private static string NewHome() => Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));
+
+    [TestMethod]
+    public void Receipt_ToJsonThenFromJson_RoundTrips()
+    {
+        var receipt = SampleReceipts.Partial();
+
+        var copy = Receipt.FromJson(receipt.ToJson());
+
+        Assert.AreEqual(receipt.ToJson(), copy.ToJson());
+        Assert.AreEqual(48213, copy.Seed);
+        Assert.AreEqual("customer", copy.Deductions[0].Detail.Split('"')[1]);
+    }
+
+    [TestMethod]
+    public void SaveOfficial_ThenTryReadOfficial_ReturnsSameReceipt()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "a");
+        repo.Commit("base");
+        var log = new RunLog(NewHome(), new GitClient(repo.Path, new ProcessRunner()));
+        var receipt = SampleReceipts.Partial();
+
+        log.SaveOfficial(receipt);
+        var found = log.TryReadOfficial("F2", SampleReceipts.Start, out var official);
+
+        Assert.IsTrue(found);
+        Assert.IsNotNull(official);
+        Assert.AreEqual(receipt.ToJson(), official.ToJson());
+        Assert.AreEqual(string.Empty, repo.Git("status", "--porcelain"), "saving the result must not touch the working folder or index");
+    }
+
+    [TestMethod]
+    public void TryReadOfficial_NothingSaved_ReturnsFalse()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "a");
+        repo.Commit("base");
+        var log = new RunLog(NewHome(), new GitClient(repo.Path, new ProcessRunner()));
+
+        Assert.IsFalse(log.TryReadOfficial("F2", SampleReceipts.Start, out var official));
+        Assert.IsNull(official);
+    }
+
+    [TestMethod]
+    public void TryReadOfficial_ResultOfOtherStart_ReturnsFalse()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "a");
+        repo.Commit("base");
+        var log = new RunLog(NewHome(), new GitClient(repo.Path, new ProcessRunner()));
+        log.SaveOfficial(SampleReceipts.Partial());
+
+        Assert.IsFalse(log.TryReadOfficial("F2", "0000000000000000000000000000000000000000", out _));
+    }
+
+    [TestMethod]
+    public void Append_WritesLogLineAndReceiptFile()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+
+            var path = log.Append(SampleReceipts.Partial());
+
+            var folder = Path.Combine(home, ".bike-rental-measure");
+            Assert.HasCount(1, File.ReadAllLines(Path.Combine(folder, "log.jsonl")));
+            Assert.AreEqual(Path.Combine(folder, "receipts"), Path.GetDirectoryName(path));
+            StringAssert.StartsWith(Path.GetFileName(path), "F2-a1b2c3d-");
+            Assert.AreEqual(SampleReceipts.Partial().ToJson(), Receipt.FromJson(File.ReadAllText(path)).ToJson());
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Append_TwiceInOneSecond_KeepsBothReceipts()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+
+            var first = log.Append(SampleReceipts.Partial());
+            var second = log.Append(SampleReceipts.Partial());
+
+            Assert.AreNotEqual(first, second);
+            Assert.IsTrue(File.Exists(first));
+            Assert.IsTrue(File.Exists(second));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CountEarlier_SameRunOtherTrees_CountsThoseMeasurements()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            var receipt = SampleReceipts.Partial();
+            log.Append(receipt with { RunTree = "1111111111111111111111111111111111111111" });
+            log.Append(receipt with { RunTree = "2222222222222222222222222222222222222222" });
+            log.Append(receipt with { RunTree = "2222222222222222222222222222222222222222" });
+            log.Append(receipt);
+            log.Append(receipt with { RunTree = "3333333333333333333333333333333333333333", StartCommit = "other" });
+            log.Append(receipt with { RunTree = "4444444444444444444444444444444444444444", Feature = "F1" });
+
+            Assert.AreEqual(3, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree), "measurements of this run with other code");
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CountEarlier_NoLog_ReturnsZero()
+    {
+        var log = new RunLog(NewHome(), new GitClient(Path.GetTempPath(), new ProcessRunner()));
+
+        Assert.AreEqual(0, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree));
+    }
+}

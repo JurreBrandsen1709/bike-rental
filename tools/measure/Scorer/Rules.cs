@@ -20,6 +20,13 @@ internal static class Rules
     public const int ClaimedDone = 3;
     public const int SizePerStarted100Percent = 1;
 
+    /// <summary>
+    /// Code criteria that only hold when every base test still passes unchanged. They get 0 points when the regression check
+    /// did not compile, did not complete or had a failing test, whatever their acceptance test found.
+    /// </summary>
+    public static IReadOnlySet<(string Feature, int Number)> CriteriaRequiringCleanRegression { get; } =
+        new HashSet<(string Feature, int Number)> { ("F2", 7) };
+
     /// <summary>Lines of the reference solution per feature id. A feature without an entry gets no size check.</summary>
     public static IReadOnlyDictionary<string, int> ReferenceLines { get; } = new Dictionary<string, int>();
 }

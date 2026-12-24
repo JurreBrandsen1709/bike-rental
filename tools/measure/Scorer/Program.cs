@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace Measure.Scorer;
 
 internal abstract record Command;
@@ -18,15 +21,24 @@ internal static class Program
           measure measure <feature> --repo <path> --scorer-dir <path> --scorer-commit <sha> [--seed <int>]
           measure compare <receipt-x.json> <receipt-y.json>
           measure compare --x <receipt>... --y <receipt>...
+
+        Environment:
+          MEASURE_HOME  folder that holds .bike-rental-measure/ (log and receipts); default: your home folder
         """;
+
+    private const string HomeVariable = "MEASURE_HOME";
 
     internal static int Main(string[] args)
     {
         try
         {
-            var command = ParseArgs(args);
-            Console.Error.WriteLine($"{command.GetType().Name}: not implemented");
-            return 2;
+            Console.OutputEncoding = Encoding.UTF8;
+            return ParseArgs(args) switch
+            {
+                StartCommand start => Start(start),
+                MeasureCommandArgs measure => Measure(measure),
+                var other => NotImplemented(other),
+            };
         }
         catch (UsageException ex)
         {
@@ -34,7 +46,40 @@ internal static class Program
             Console.Error.WriteLine(Usage);
             return 2;
         }
+        catch (ScorerException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
     }
+
+    private static int Start(StartCommand command)
+    {
+        var git = new GitClient(command.Repo, new ProcessRunner());
+        git.RecordStart(command.Feature, command.At);
+        Console.WriteLine($"Start for {command.Feature} recorded at {git.ShortHash(GitClient.StartRef(command.Feature))}");
+        return 0;
+    }
+
+    private static int Measure(MeasureCommandArgs command)
+    {
+        var runner = new ProcessRunner();
+        var git = new GitClient(command.Repo, runner);
+        var log = new RunLog(Home(), git);
+        return new MeasureCommand(git, new DotnetSteps(runner), log, Console.Out, Console.Error).Run(command);
+    }
+
+    private static int NotImplemented(Command command)
+    {
+        Console.Error.WriteLine($"{command.GetType().Name}: not implemented");
+        return 2;
+    }
+
+    // MEASURE_HOME lets tests and scripts keep their log away from the student's real one.
+    private static string Home() =>
+        Environment.GetEnvironmentVariable(HomeVariable) is { Length: > 0 } home
+            ? home
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     internal static Command ParseArgs(string[] args)
     {
@@ -65,7 +110,7 @@ internal static class Program
         int? seed = null;
         if (options.TryGetValue("--seed", out var seedText))
         {
-            seed = int.TryParse(seedText, out var parsed)
+            seed = int.TryParse(seedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
                 ? parsed
                 : throw new UsageException($"--seed must be an integer, got '{seedText}'.");
         }

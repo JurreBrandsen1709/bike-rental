@@ -3,8 +3,8 @@ namespace Measure.Scorer.Tests;
 [TestClass]
 public sealed class CorrectnessTests
 {
-    private static CriterionResult Result(bool exampleOk, int failed) =>
-        new("F2", 1, exampleOk, failed, Rules.GeneratedCases + 1, []);
+    private static CriterionResult Result(bool exampleOk, int failed, int total = Rules.GeneratedCases + 1) =>
+        new("F2", 1, exampleOk, failed, total, []);
 
     [TestMethod]
     public void PointsFor_AllCasesPass_ReturnsThree()
@@ -22,5 +22,23 @@ public sealed class CorrectnessTests
     public void PointsFor_ExampleFails_ReturnsZero()
     {
         Assert.AreEqual(0, ScoreCalculator.PointsFor(Result(exampleOk: false, failed: 21)));
+    }
+
+    [TestMethod]
+    public void PointsFor_FewerCasesThanGenerated_ReturnsPartial()
+    {
+        Assert.AreEqual(Rules.PartialPoints, ScoreCalculator.PointsFor(Result(exampleOk: true, failed: 0, total: 1)));
+    }
+
+    [TestMethod]
+    public void PointsFor_MoreCasesThanGenerated_ReturnsPartial()
+    {
+        Assert.AreEqual(Rules.PartialPoints, ScoreCalculator.PointsFor(Result(exampleOk: true, failed: 0, total: Rules.GeneratedCases + 2)));
+    }
+
+    [TestMethod]
+    public void PointsFor_NoResult_ReturnsZero()
+    {
+        Assert.AreEqual(0, ScoreCalculator.PointsFor(Result(exampleOk: false, failed: 0, total: 0)));
     }
 }

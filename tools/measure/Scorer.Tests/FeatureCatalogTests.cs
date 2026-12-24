@@ -24,6 +24,33 @@ public sealed class FeatureCatalogTests
         Assert.IsNull(FeatureCatalog.Find(json, "F99"));
     }
 
+    [TestMethod]
+    [DataRow("id")]
+    [DataRow("acceptanceCriteria")]
+    [DataRow("allowedPaths")]
+    public void Parse_FeatureMissingField_ThrowsScorerExceptionNamingIt(string field)
+    {
+        var fields = new Dictionary<string, object>
+        {
+            ["id"] = "F2",
+            ["title"] = "Late fee",
+            ["acceptanceCriteria"] = new[] { "one" },
+            ["allowedPaths"] = new[] { "src/" },
+        };
+        fields.Remove(field);
+        var json = System.Text.Json.JsonSerializer.Serialize(new { features = new[] { fields } });
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => FeatureCatalog.Parse(json));
+
+        StringAssert.Contains(ex.Message, field);
+    }
+
+    [TestMethod]
+    public void Parse_InvalidJson_ThrowsScorerException()
+    {
+        Assert.ThrowsExactly<ScorerException>(() => FeatureCatalog.Parse("{ not json"));
+    }
+
     // Walks up from the test assembly until the folder holds both features.json and BikeRental.sln.
     private static string FindRepoFeaturesJson()
     {
