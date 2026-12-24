@@ -19,9 +19,12 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     private const string BaseTestsFolder = "tests/";
     private const string AcceptanceProject = "tools/measure/Acceptance";
 
+    // Student code can hang (endless loop, deadlock). A hung test host is stopped after two minutes and the run counts as not finished.
+    private static readonly string[] HangTimeoutArgs = ["--blame-hang-timeout", "2m"];
+
     // Warnings are counted, so they must not turn into errors. --no-incremental makes every run report all warnings.
     private static readonly string[] BuildArgs = ["build", Solution, "--no-incremental", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo"];
-    private static readonly string[] TestArgs = ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal"];
+    private static readonly string[] TestArgs = ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs];
 
     private static readonly JsonSerializerOptions ResultOptions = new(JsonSerializerDefaults.Web);
 
@@ -87,7 +90,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             File.Delete(stale);
         }
 
-        var args = new[] { "test", AcceptanceProject, "--filter", $"TestCategory={feature}", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo" };
+        string[] args = ["test", AcceptanceProject, "--filter", $"TestCategory={feature}", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. HangTimeoutArgs];
         var env = new Dictionary<string, string>(EnglishOutput)
         {
             ["MEASURE_SEED"] = seed.ToString(CultureInfo.InvariantCulture),

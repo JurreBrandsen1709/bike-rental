@@ -71,9 +71,9 @@ public sealed class DotnetStepsTests
         Assert.AreEqual(1, summary.Failed);
         var call = runner.Calls.Single();
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet test BikeRental.sln --no-build -tl:off -nologo --logger console;verbosity=normal", call.CommandLine);
-        Assert.AreEqual("console;verbosity=normal", call.Args[^1]);
-        Assert.AreEqual("--logger", call.Args[^2]);
+        Assert.AreEqual("dotnet test BikeRental.sln --no-build -tl:off -nologo --logger console;verbosity=normal --blame-hang-timeout 2m", call.CommandLine);
+        Assert.AreEqual("console;verbosity=normal", call.Args[^3]);
+        Assert.AreEqual("--logger", call.Args[^4]);
     }
 
     [TestMethod]
@@ -308,7 +308,7 @@ public sealed class DotnetStepsTests
 
         var call = runner.Calls.Single();
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet test tools/measure/Acceptance --filter TestCategory=F2 -p:TreatWarningsAsErrors=false -tl:off -nologo", call.CommandLine);
+        Assert.AreEqual("dotnet test tools/measure/Acceptance --filter TestCategory=F2 -p:TreatWarningsAsErrors=false -tl:off -nologo --blame-hang-timeout 2m", call.CommandLine);
         Assert.AreEqual("42", call.Env!["MEASURE_SEED"]);
         Assert.AreEqual(results.Path, call.Env["MEASURE_RESULTS_DIR"]);
         Assert.AreEqual("en", call.Env["DOTNET_CLI_UI_LANGUAGE"]);
@@ -379,5 +379,42 @@ public sealed class DotnetStepsTests
         var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]);
 
         Assert.IsFalse(read.Single().ExampleOk);
+    }
+
+    [TestMethod]
+    public void RunAcceptance_ProcessKilledAfterTimeout_SurfacesAsMissingResults()
+    {
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(new ProcessResult(-1, "timed out after 15 minutes", string.Empty));
+
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]);
+
+        Assert.AreEqual(2, read.Count);
+        Assert.IsTrue(read.All(result => !result.ExampleOk));
+    }
+
+    [TestMethod]
+    public void TestRuns_AllThreeKinds_PassBlameHangTimeoutOfTwoMinutes()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(call => IsBuild(call) ? Ok(SampleLogs.BuildClean) : Ok(SampleLogs.TestAllPassed));
+        var steps = new DotnetSteps(runner);
+
+        steps.Test(work.Path);
+        steps.Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+        steps.RunAcceptance(work.Path, "F2", 0, results.Path);
+
+        var testCalls = runner.Calls.Where(call => !IsBuild(call)).ToList();
+        Assert.AreEqual(3, testCalls.Count);
+        foreach (var call in testCalls)
+        {
+            var index = call.Args.ToList().IndexOf("--blame-hang-timeout");
+            Assert.IsTrue(index >= 0, call.CommandLine);
+            Assert.AreEqual("2m", call.Args[index + 1]);
+        }
     }
 }

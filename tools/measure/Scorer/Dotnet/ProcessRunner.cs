@@ -11,14 +11,21 @@ internal sealed record ProcessResult(int ExitCode, string Output, string StdOut)
 
 internal interface IProcessRunner
 {
-    ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null);
+    /// <summary>Runs the process to its end. <paramref name="timeout"/> bounds the run; <c>null</c> means the implementation's default.</summary>
+    ProcessResult Run(
+        string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null, TimeSpan? timeout = null);
 }
 
 /// <summary>Runs a real process. Arguments go in as a list, so paths with spaces need no quoting on any platform.</summary>
+/// <remarks>A run that exceeds its timeout (default 15 minutes) is killed with all its child processes and reported as exit code -1.</remarks>
 internal sealed class ProcessRunner : IProcessRunner
 {
-    public ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null)
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(15);
+
+    public ProcessResult Run(
+        string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null, TimeSpan? timeout = null)
     {
+        var limit = timeout ?? DefaultTimeout;
         var startInfo = new ProcessStartInfo(file)
         {
             WorkingDirectory = workingDirectory,
@@ -78,10 +85,25 @@ internal sealed class ProcessRunner : IProcessRunner
         process.StandardInput.Close();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
+
+        var timedOut = !process.WaitForExit(limit);
+        if (timedOut)
+        {
+            // Student code may hang forever; kill the dotnet host and everything it started, so the scorer can still make a receipt.
+            process.Kill(entireProcessTree: true);
+        }
+
         process.WaitForExit();
 
         lock (gate)
         {
+            if (timedOut)
+            {
+                var minutes = limit.TotalMinutes.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+                output.AppendLine("timed out after " + minutes + " minutes");
+                return new ProcessResult(-1, output.ToString(), stdOut.ToString());
+            }
+
             return new ProcessResult(process.ExitCode, output.ToString(), stdOut.ToString());
         }
     }

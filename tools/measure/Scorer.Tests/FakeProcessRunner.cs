@@ -10,7 +10,7 @@ internal sealed class FakeProcessRunner(Func<RecordedCall, ProcessResult> respon
     {
     }
 
-    public ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null)
+    public ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null, TimeSpan? timeout = null)
     {
         var call = new RecordedCall(file, args, workingDirectory, env);
         Calls.Add(call);

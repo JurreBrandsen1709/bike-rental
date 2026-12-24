@@ -307,6 +307,6 @@ public sealed class GitClientTests
 
     private sealed class FakeRunner(ProcessResult result) : IProcessRunner
     {
-        public ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null) => result;
+        public ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null, TimeSpan? timeout = null) => result;
     }
 }
