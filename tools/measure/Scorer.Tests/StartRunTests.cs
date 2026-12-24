@@ -63,6 +63,47 @@ public sealed class StartRunTests
         Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2", f.First));
     }
 
+    [TestMethod]
+    public void Run_StartRefDeletedAndLoggedStartUnmeasured_RefusesWithoutForce()
+    {
+        using var f = new Fixture();
+        f.Start(new StartCommand("F2", f.Repo.Path, null));
+        f.Repo.Git("update-ref", "-d", "refs/measure/start/F2");
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, f.Second)));
+
+        StringAssert.Contains(ex.Message, "never measured");
+        f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2", f.Second));
+    }
+
+    [TestMethod]
+    public void Run_SameCommitWithOfficialResult_RequiresForce()
+    {
+        using var f = new Fixture();
+        f.Start(new StartCommand("F2", f.Repo.Path, null));
+        f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.First, Official = true });
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, null)));
+
+        StringAssert.Contains(ex.Message, "already has an official result");
+        StringAssert.Contains(ex.Message, "--force");
+        f.Start(new StartCommand("F2", f.Repo.Path, null, Force: true));
+        Assert.AreEqual(f.First, f.Git.ReadStart("F2"));
+    }
+
+    [TestMethod]
+    public void Run_CommitMeasuredInAnEarlierRun_RequiresForce()
+    {
+        using var f = new Fixture();
+        f.Start(new StartCommand("F2", f.Repo.Path, null));
+        f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.First, Official = true });
+        f.Start(new StartCommand("F2", f.Repo.Path, f.Second));
+        f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.Second, Official = true });
+
+        Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, f.First)));
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _home = Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));

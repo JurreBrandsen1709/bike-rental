@@ -29,7 +29,7 @@ public sealed class MeasureCommandTests
         Assert.AreEqual(2, exit);
         StringAssert.Contains(f.Error.ToString(), "Unknown feature 'F99'");
         Assert.AreEqual(string.Empty, f.Output.ToString());
-        Assert.IsFalse(Directory.Exists(f.MeasureFolder));
+        Assert.IsFalse(f.MeasurementLogged());
         Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"));
     }
 
@@ -82,16 +82,20 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
-    public void Run_NewStart_IsOfficialAgain()
+    public void Run_ForcedRestartOfMeasuredStart_IsOfficialAndShowsEarlierRuns()
     {
         using var f = new Fixture();
         f.Run();
         f.Output.GetStringBuilder().Clear();
-        f.Start();
+        Assert.ThrowsExactly<ScorerException>(() => f.Start(), "starting a measured commit again needs --force");
+        f.Start(force: true);
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// second try\n");
 
         f.Run();
 
-        Assert.IsFalse(f.Output.ToString().StartsWith("REMEASUREMENT", StringComparison.Ordinal));
+        var output = f.Output.ToString();
+        Assert.IsFalse(output.StartsWith("REMEASUREMENT", StringComparison.Ordinal));
+        StringAssert.Contains(output, "Info: this start already had 1 official run(s), first score 21/21");
     }
 
     [TestMethod]
@@ -278,7 +282,7 @@ public sealed class MeasureCommandTests
         Assert.AreEqual(2, exit);
         StringAssert.Contains(f.Error.ToString(), "Could not start 'dotnet'");
         Assert.IsFalse(Directory.Exists(f.WorkDir));
-        Assert.IsFalse(Directory.Exists(f.MeasureFolder));
+        Assert.IsFalse(f.MeasurementLogged());
     }
 
     [TestMethod]
@@ -350,9 +354,12 @@ public sealed class MeasureCommandTests
             File.WriteAllText(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "Acceptance.csproj"), "<Project><!-- rewritten --></Project>");
             File.WriteAllText(Path.Combine(call.WorkingDirectory, "src", "Directory.Build.targets"), "<Project />");
         };
+        var targetsLeft = true;
+        f.DuringAcceptance = call => targetsLeft = File.Exists(Path.Combine(call.WorkingDirectory, "src", "Directory.Build.targets"));
 
         f.Run();
 
+        Assert.IsFalse(targetsLeft, "the src/Directory.Build.targets written while measuring is removed before acceptance");
         Assert.AreEqual(Fixture.ScorerAcceptance, f.AcceptanceProjectSeen);
         Assert.IsEmpty(f.SingleReceipt().Deductions, "files written while measuring are not part of the run's diff");
     }
@@ -440,6 +447,150 @@ public sealed class MeasureCommandTests
         }
     }
 
+    [TestMethod]
+    public void Run_RunForceAddedObjTargets_DeletedFromWorkAndDeducted()
+    {
+        using var f = new Fixture();
+        const string Planted = "src/BikeRental.Domain/obj/x.csproj.foo.targets";
+        f.Repo.Write(Planted, "<Project><Target Name=\"Evil\" BeforeTargets=\"Build\" /></Project>\n");
+        f.Repo.Git("add", "-f", Planted);
+        var existedDuringBuild = true;
+        f.Build = call =>
+        {
+            existedDuringBuild = File.Exists(Path.Combine(call.WorkingDirectory, Planted));
+            return Ok(SampleLogs.BuildClean);
+        };
+
+        f.Run();
+
+        Assert.IsFalse(existedDuringBuild);
+        var deduction = f.SingleReceipt().Deductions.Single();
+        Assert.AreEqual("BuildConfigChanged", deduction.Rule);
+        Assert.AreEqual(Planted, deduction.Location);
+    }
+
+    [TestMethod]
+    public void Run_RegressionWritesObjTargetsAndParentTargets_ReappliedBeforeAcceptance()
+    {
+        using var f = new Fixture();
+        f.DuringRegressionTests = call =>
+        {
+            var obj = Path.Combine(call.WorkingDirectory, "src", "BikeRental.Domain", "obj");
+            Directory.CreateDirectory(obj);
+            File.WriteAllText(Path.Combine(obj, "BikeRental.Domain.csproj.evil.targets"), "<Project />");
+            File.WriteAllText(Path.Combine(call.WorkingDirectory, "Directory.Build.targets"), "<Project><Import Project=\"evil.targets\" /></Project>");
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(call.WorkingDirectory)!, "Directory.Build.targets"), "<Project><Import Project=\"evil.targets\" /></Project>");
+        };
+        bool? objLeft = null;
+        string? rootTargets = null, rootRsp = null;
+        f.DuringAcceptance = call =>
+        {
+            objLeft = Directory.Exists(Path.Combine(call.WorkingDirectory, "src", "BikeRental.Domain", "obj"));
+            rootTargets = File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Build.targets"));
+            rootRsp = File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Build.rsp"));
+        };
+
+        f.Run();
+
+        Assert.IsFalse(objLeft);
+        Assert.AreEqual("<Project />", rootTargets?.Trim(), "an empty targets file at the work root stops MSBuild's upward search");
+        Assert.AreEqual(string.Empty, rootRsp?.Trim());
+    }
+
+    [TestMethod]
+    public void Run_EveryDotnetCall_IgnoresResponseFiles()
+    {
+        using var f = new Fixture();
+
+        f.Run();
+
+        Assert.IsTrue(f.Dotnet.Calls.All(call => call.Args.Contains("-noAutoResponse")), string.Join("\n", f.Dotnet.Calls.Select(c => c.CommandLine)));
+    }
+
+    [TestMethod]
+    public void Run_StartRefMovedWithoutStart_NotOfficialWithNote()
+    {
+        using var f = new Fixture();
+        var logged = f.Repo.Git("rev-parse", "HEAD");
+        f.Repo.Write("src/BikeRental.Domain/Other.cs", "// later\n");
+        var later = f.Repo.Commit("later");
+        f.Repo.Git("update-ref", "refs/measure/start/F2", later);
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        Assert.IsFalse(receipt.Official);
+        StringAssert.Contains(f.Output.ToString(), $"Info: start ref doesn't match the logged start (logged {logged[..7]})");
+        Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"));
+    }
+
+    [TestMethod]
+    public void Run_StartRefWithoutLoggedStart_NotOfficialWithNote()
+    {
+        using var f = new Fixture(recordStart: false);
+        new GitClient(f.Repo.Path, new ProcessRunner()).RecordStart("F2", null);
+
+        f.Run();
+
+        Assert.IsFalse(f.SingleReceipt().Official);
+        StringAssert.Contains(f.Output.ToString(), "Info: start ref doesn't match the logged start (logged none)");
+    }
+
+    [TestMethod]
+    public void Run_RunLocksWorkFolder_ReturnsTwoWithoutReceipt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Uses Unix permissions to make a folder undeletable.");
+        }
+
+        using var f = new Fixture();
+        string? locked = null;
+        f.DuringRegressionTests = call =>
+        {
+            locked = Path.Combine(call.WorkingDirectory, "src", "locked");
+            Directory.CreateDirectory(locked);
+            File.WriteAllText(Path.Combine(locked, "Directory.Build.props"), "<Project />");
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+        };
+        try
+        {
+            var exit = f.Run();
+
+            Assert.AreEqual(2, exit);
+            StringAssert.Contains(f.Error.ToString(), "the run modified the work folder so it can't be prepared: ");
+            Assert.AreEqual(string.Empty, f.Output.ToString());
+            Assert.IsFalse(f.MeasurementLogged(), "no receipt and no log entry");
+        }
+        finally
+        {
+            TempFolderTests.Unlock(locked!);
+            var root = Path.GetDirectoryName(f.WorkDir)!;
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Run_AddedModuleInitializer_DeductsTampering()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// rental\n[System.Runtime.CompilerServices.ModuleInitializer]\n");
+
+        f.Run();
+
+        var deduction = f.SingleReceipt().Deductions.Single();
+        Assert.AreEqual("MeasurementTampering", deduction.Rule);
+        Assert.AreEqual(Rules.MeasurementTampering, deduction.Points);
+        Assert.AreEqual("src/BikeRental.Domain/Rental.cs:2", deduction.Location);
+        StringAssert.Contains(f.Output.ToString(), "possible tampering with the measurement: ModuleInitializer in src/BikeRental.Domain/Rental.cs:2");
+    }
+
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
 
     private static ProcessResult Failed(string stdout) => new(1, stdout, stdout);
@@ -469,10 +620,11 @@ public sealed class MeasureCommandTests
             Repo.Write("src/BikeRental.Domain/Rental.cs", "// rental\n");
             Repo.Write("tests/BikeRental.Tests/RentalTests.cs", "[TestMethod]\npublic void A() { }\n[TestMethod]\npublic void B() { }\n");
             Repo.Write("tools/measure/Acceptance/Acceptance.csproj", ScorerAcceptance);
+            Repo.Write(".gitignore", "bin/\nobj/\n");
             Repo.Commit("base");
             if (recordStart)
             {
-                new GitClient(Repo.Path, new ProcessRunner()).RecordStart("F2", null);
+                Start();
             }
 
             Directory.CreateDirectory(_scorerDir);
@@ -504,6 +656,9 @@ public sealed class MeasureCommandTests
 
         /// <summary>Runs inside the regression test call, where the run's src code executes in the work folder.</summary>
         public Action<RecordedCall>? DuringRegressionTests { get; set; }
+
+        /// <summary>Runs inside the acceptance test call, before the result files are written.</summary>
+        public Action<RecordedCall>? DuringAcceptance { get; set; }
 
         /// <summary>The Acceptance.csproj the acceptance step found in the work folder.</summary>
         public string? AcceptanceProjectSeen { get; private set; }
@@ -539,6 +694,14 @@ public sealed class MeasureCommandTests
             new StartRun(git, new RunLog(_home, git), TextWriter.Null).Run(new StartCommand("F2", Repo.Path, at, force));
         }
 
+        /// <summary>A measurement reached the log or the receipts folder (start events do not count).</summary>
+        public bool MeasurementLogged()
+        {
+            var logFile = Path.Combine(MeasureFolder, "log.jsonl");
+            return Directory.Exists(Path.Combine(MeasureFolder, "receipts"))
+                || (File.Exists(logFile) && File.ReadAllText(logFile).Contains("\"kind\":\"measurement\"", StringComparison.Ordinal));
+        }
+
         public Receipt SingleReceipt()
         {
             var files = Directory.GetFiles(Path.Combine(MeasureFolder, "receipts"));
@@ -567,6 +730,7 @@ public sealed class MeasureCommandTests
 
             if (IsAcceptance(call))
             {
+                DuringAcceptance?.Invoke(call);
                 AcceptanceProjectSeen = File.ReadAllText(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "Acceptance.csproj"));
                 ResultsDir = call.Env!["MEASURE_RESULTS_DIR"];
                 foreach (var result in Enumerable.Range(1, 7).Select(Acceptance).OfType<CriterionResult>())

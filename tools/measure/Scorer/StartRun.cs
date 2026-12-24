@@ -1,25 +1,41 @@
 namespace Measure.Scorer;
 
 /// <summary>
-/// Records where a run of a feature begins. Replacing a start that was never measured would let a run escape its own receipt, so that
-/// needs --force; the start event is logged either way, and the next receipt says when an unmeasured run was skipped.
+/// Records where a run of a feature begins. Two starts need --force, because they would let a run escape or redo its receipt:
+/// replacing a start that was never measured, and starting again from a commit that already has an official result for the feature.
+/// The start event is logged either way, and the next receipt says what happened.
 /// </summary>
 internal sealed class StartRun(GitClient git, RunLog log, TextWriter output)
 {
     public void Run(StartCommand command)
     {
-        var previous = git.ReadStart(command.Feature);
+        var feature = command.Feature;
+
+        // Without the ref (deleted by hand) the log still knows the previous start.
+        var previous = git.ReadStart(feature) ?? log.LatestStart(feature);
         var target = git.ResolveCommit(command.At ?? "HEAD");
-        var replacesUnmeasured = previous is not null && previous != target && !log.HasOfficial(command.Feature, previous);
-        if (replacesUnmeasured && !command.Force)
+        var replacesUnmeasured = previous is not null && previous != target && !log.HasOfficial(feature, previous);
+        if (!command.Force)
         {
-            throw new ScorerException(
-                $"{command.Feature} already has a start ({git.ShortHash(previous!)}) that was never measured. " +
-                $"Measure that run first (measure.sh {command.Feature}), or run start with --force; the next receipt will say so.");
+            if (replacesUnmeasured)
+            {
+                throw new ScorerException(
+                    $"{feature} already has a start ({Short(previous!)}) that was never measured. " +
+                    $"Measure that run first (measure.sh {feature}), or run start with --force; the next receipt will say so.");
+            }
+
+            if (log.HasAnyOfficial(feature, target))
+            {
+                throw new ScorerException(
+                    $"{feature} at {Short(target)} already has an official result. Starting there again begins a repeat run; " +
+                    "run start with --force, and the next receipt will list the earlier results.");
+            }
         }
 
-        var start = git.RecordStart(command.Feature, command.At);
-        log.AppendStart(command.Feature, start, previous, command.Force, replacesUnmeasured);
-        output.WriteLine($"Start for {command.Feature} recorded at {git.ShortHash(start)}");
+        var start = git.RecordStart(feature, command.At);
+        log.AppendStart(feature, start, previous, command.Force, replacesUnmeasured);
+        output.WriteLine($"Start for {feature} recorded at {git.ShortHash(start)}");
     }
+
+    private static string Short(string hash) => hash.Length <= 7 ? hash : hash[..7];
 }

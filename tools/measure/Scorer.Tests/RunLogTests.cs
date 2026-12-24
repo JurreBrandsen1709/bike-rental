@@ -221,5 +221,55 @@ public sealed class RunLogTests
 
         Assert.IsTrue(log.HasOfficial("F2", SampleReceipts.Start));
     }
+
+    [TestMethod]
+    public void LatestStart_SeveralStartEvents_ReturnsLastOfThatFeature()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            Assert.IsNull(log.LatestStart("F2"));
+            log.AppendStart("F2", "a", null, forced: false, replacedUnmeasured: false);
+            log.AppendStart("F2", "b", "a", forced: false, replacedUnmeasured: false);
+            log.AppendStart("F1", "c", null, forced: false, replacedUnmeasured: false);
+
+            Assert.AreEqual("b", log.LatestStart("F2"));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void PreviousOfficialRuns_OfficialInEarlierRunsOnly_ReturnsThoseInOrder()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            var start = SampleReceipts.Start;
+            log.AppendStart("F2", start, null, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial() with { Official = true, Score = 12, CorrectnessMax = 21 });
+            log.Append(SampleReceipts.Partial() with { Official = false, Score = 15 });
+            log.AppendStart("F2", start, start, forced: true, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial() with { Official = true, Score = 18, CorrectnessMax = 21 });
+            log.AppendStart("F2", start, start, forced: true, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial() with { Official = true, Score = 20, CorrectnessMax = 21 });
+
+            var previous = log.PreviousOfficialRuns("F2", start);
+
+            Assert.HasCount(2, previous);
+            Assert.AreEqual((12, 21), previous[0]);
+            Assert.AreEqual((18, 21), previous[1]);
+            Assert.IsTrue(log.HasAnyOfficial("F2", start));
+            Assert.IsFalse(log.HasAnyOfficial("F2", "other"));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
 }
 

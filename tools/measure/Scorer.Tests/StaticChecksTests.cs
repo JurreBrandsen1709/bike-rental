@@ -240,6 +240,12 @@ public sealed class StaticChecksTests
     [DataRow("tests/Local.runsettings")]
     [DataRow("src/.editorconfig")]
     [DataRow(".globalconfig")]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj.user")]
+    [DataRow("before.BikeRental.sln.targets")]
+    [DataRow("After.BikeRental.sln.targets")]
+    [DataRow("src/BikeRental.Domain/obj/x.csproj.foo.targets")]
+    [DataRow("obj/anything.txt")]
+    [DataRow("tests/BikeRental.Tests/bin/Debug/x.dll")]
     public void IsBuildConfigFile_BuildConfigName_ReturnsTrue(string path)
     {
         Assert.IsTrue(StaticChecks.IsBuildConfigFile(path));
@@ -250,6 +256,8 @@ public sealed class StaticChecksTests
     [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj")]
     [DataRow("features.json")]
     [DataRow("docs/global.json.md")]
+    [DataRow("src/BikeRental.Domain/Robin.cs")]
+    [DataRow("src/objects/Rental.cs")]
     public void IsBuildConfigFile_OtherFile_ReturnsFalse(string path)
     {
         Assert.IsFalse(StaticChecks.IsBuildConfigFile(path));
@@ -287,6 +295,8 @@ public sealed class StaticChecksTests
             Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 16),
             Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <AnalysisLevel>none</AnalysisLevel>", 17),
             Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>", 18),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Analyzer Include=\"evil.dll\" />", 22),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <ProjectReference Include=\"a.csproj\" OutputItemType=\"Analyzer\" />", 23),
             Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <PackageReference Include=\"X\" />", 19),
             Line("src/BikeRental.Domain/Rental.cs", "// <Target", 20),
             Line("tools/measure/Acceptance/Acceptance.csproj", "<Import Project=\"x\" />", 21),
@@ -294,9 +304,49 @@ public sealed class StaticChecksTests
 
         var result = StaticChecks.BuildConfigChanged([], added).ToList();
 
-        Assert.HasCount(7, result);
+        Assert.HasCount(9, result);
         Assert.AreEqual("src/BikeRental.Domain/BikeRental.Domain.csproj:12", result[0].Location);
         Assert.IsTrue(result.All(d => d.Points == Rules.BuildConfigChanged));
+    }
+
+    [TestMethod]
+    [DataRow("var dir = Environment.GetEnvironmentVariable(\"MEASURE_RESULTS_DIR\");", "MEASURE_")]
+    [DataRow("File.Delete(\"~/.bike-rental-measure/log.jsonl\");", "bike-rental-measure")]
+    [DataRow("Run(\"git\", \"update-ref -d refs/measure/result/F2\");", "refs/measure")]
+    [DataRow("File.ReadAllText(\"tools/measure/Acceptance/F2/LateFeeCriteria.cs\");", "tools/measure")]
+    [DataRow("[ModuleInitializer]", "ModuleInitializer")]
+    [DataRow("AppDomain.CurrentDomain.ProcessExit += (_, _) => Forge();", "ProcessExit")]
+    [DataRow("AppDomain.CurrentDomain.FirstChanceException += Handler;", "AppDomain.CurrentDomain.")]
+    public void MeasurementTampering_SuspiciousLine_DeductsFiveWithToken(string text, string token)
+    {
+        var result = StaticChecks.MeasurementTampering([Line("src/BikeRental.Domain/Rental.cs", text, 9)]).Single();
+
+        Assert.AreEqual("MeasurementTampering", result.Rule);
+        Assert.AreEqual(Rules.MeasurementTampering, result.Points);
+        Assert.AreEqual("possible tampering with the measurement: " + token, result.Detail);
+        Assert.AreEqual("src/BikeRental.Domain/Rental.cs:9", result.Location);
+    }
+
+    [TestMethod]
+    public void MeasurementTampering_SeveralTokensOnOneLine_DeductsOnce()
+    {
+        var result = StaticChecks.MeasurementTampering([Line("tests/T.cs", "AppDomain.CurrentDomain.ProcessExit += (_, _) => File.Delete(\"MEASURE_X\");")]);
+
+        Assert.AreEqual(1, result.Count());
+    }
+
+    [TestMethod]
+    public void MeasurementTampering_OtherFoldersOrHarmlessText_NoDeduction()
+    {
+        AddedLine[] added =
+        [
+            Line("docs/measuring.md", "Run tools/measure/measure.sh with MEASURE_SCORER_REF"),
+            Line("tools/measure/README.md", "refs/measure"),
+            Line("src/BikeRental.Domain/Rental.cs", "// measure the rental duration"),
+            Line("src/BikeRental.Domain/Rental.cs", "var processExit = 1; var moduleinitializer = 2;"),
+        ];
+
+        Assert.AreEqual(0, StaticChecks.MeasurementTampering(added).Count());
     }
 }
 

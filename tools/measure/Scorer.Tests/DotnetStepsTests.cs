@@ -29,7 +29,7 @@ public sealed class DotnetStepsTests
         Assert.AreEqual(0, result.Errors.Count);
         var call = runner.Calls.Single();
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet build BikeRental.sln --no-incremental -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers", call.CommandLine);
+        Assert.AreEqual("dotnet build BikeRental.sln --no-incremental -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
     }
 
     [TestMethod]
@@ -71,7 +71,7 @@ public sealed class DotnetStepsTests
         Assert.AreEqual(1, summary.Failed);
         var call = runner.Calls.Single();
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet test BikeRental.sln --no-build -tl:off -nologo --logger console;verbosity=normal --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers", call.CommandLine);
+        Assert.AreEqual("dotnet test BikeRental.sln --no-build -tl:off -nologo --logger console;verbosity=normal --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
         var logger = call.Args.ToList().IndexOf("--logger");
         Assert.AreEqual("console;verbosity=normal", call.Args[logger + 1], "the logger and its value are separate arguments");
     }
@@ -308,7 +308,7 @@ public sealed class DotnetStepsTests
 
         var call = runner.Calls.Single();
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet test tools/measure/Acceptance --filter TestCategory=F2 -p:TreatWarningsAsErrors=false -tl:off -nologo --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers", call.CommandLine);
+        Assert.AreEqual("dotnet test tools/measure/Acceptance --filter TestCategory=F2 -p:TreatWarningsAsErrors=false -tl:off -nologo --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
         Assert.AreEqual("42", call.Env!["MEASURE_SEED"]);
         Assert.AreEqual(results.Path, call.Env["MEASURE_RESULTS_DIR"]);
         Assert.AreEqual("en", call.Env["DOTNET_CLI_UI_LANGUAGE"]);

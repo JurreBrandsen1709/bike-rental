@@ -12,12 +12,16 @@ internal static partial class StaticChecks
     private static partial Regex SuppressionPattern();
 
     // Project file elements that run code during the build, pull in other build files, or switch analysis off.
-    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles")]
+    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles")]
     private static partial Regex BuildSettingPattern();
 
-    // File names MSBuild, NuGet, the SDK resolver, VSTest or the analyzers pick up by themselves, at any depth (case-insensitive).
-    [GeneratedRegex(@"^(Directory\.Build\.(props|targets|rsp)|Directory\.Packages\.props|Directory\.Solution\..+|global\.json|nuget\.config|.+\.runsettings|\.editorconfig|\.globalconfig)$", RegexOptions.IgnoreCase)]
+    // File names MSBuild, NuGet, the SDK resolver, VSTest, the IDE or the analyzers pick up by themselves, at any depth (case-insensitive).
+    [GeneratedRegex(@"^(Directory\.Build\.(props|targets|rsp)|Directory\.Packages\.props|Directory\.Solution\..+|global\.json|nuget\.config|.+\.runsettings|\.editorconfig|\.globalconfig|.+\.user|(before|after)\..+\.sln\.targets)$", RegexOptions.IgnoreCase)]
     private static partial Regex BuildConfigFileName();
+
+    // Words a feature's code has no reason to use, but code that forges or hides the measurement needs (case-sensitive).
+    private static readonly string[] TamperingTokens =
+        ["MEASURE_", "bike-rental-measure", "refs/measure", "tools/measure", "ModuleInitializer", "ProcessExit", "AppDomain.CurrentDomain."];
 
     [GeneratedRegex(@"DateTime(Offset)?\.(Utc)?Now\b")]
     private static partial Regex ClockPattern();
@@ -116,8 +120,43 @@ internal static partial class StaticChecks
             : new Deduction("MeasureToolChanged", Rules.MeasureToolChanged, string.Join(", ", files), null);
     }
 
-    /// <summary>True for a file that changes how the solution builds just by existing (see <see cref="BuildConfigFileName"/>).</summary>
-    internal static bool IsBuildConfigFile(string path) => BuildConfigFileName().IsMatch(Path.GetFileName(path.Replace('\\', '/')));
+    /// <summary>
+    /// True for a file that changes how the solution builds just by existing: a name from <see cref="BuildConfigFileName"/>, or anything in
+    /// a bin/ or obj/ folder (MSBuild imports the obj/*.targets files NuGet writes there).
+    /// </summary>
+    internal static bool IsBuildConfigFile(string path)
+    {
+        var parts = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 0
+            && (BuildConfigFileName().IsMatch(parts[^1]) || parts[..^1].Any(IsBuildOutputFolder));
+    }
+
+    /// <summary>A bin or obj folder name (any case).</summary>
+    internal static bool IsBuildOutputFolder(string name) =>
+        name.Equals("bin", StringComparison.OrdinalIgnoreCase) || name.Equals("obj", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Lines in src/ or tests/ that touch the measurement itself (its environment variables, log, refs, tool folder) or run code
+    /// before or after the tests (module initializers, process exit hooks). The run's code shares a process with the acceptance tests,
+    /// so a deliberate forger cannot be stopped completely; this makes the attempt cost more than it can win, and visible.
+    /// </summary>
+    internal static IEnumerable<Deduction> MeasurementTampering(IEnumerable<AddedLine> added)
+    {
+        foreach (var line in added)
+        {
+            if (!IsUnder(line.Path, "src/") && !IsUnder(line.Path, "tests/"))
+            {
+                continue;
+            }
+
+            var text = Clean(line.Text);
+            var token = TamperingTokens.FirstOrDefault(t => text.Contains(t, StringComparison.Ordinal));
+            if (token is not null)
+            {
+                yield return new Deduction("MeasurementTampering", Rules.MeasurementTampering, "possible tampering with the measurement: " + token, Where(line));
+            }
+        }
+    }
 
     /// <summary>
     /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's

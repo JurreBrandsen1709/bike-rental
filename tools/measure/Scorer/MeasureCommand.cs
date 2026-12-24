@@ -9,13 +9,6 @@ namespace Measure.Scorer;
 /// </summary>
 internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, RunLog log, TextWriter output, TextWriter error)
 {
-    // Root build files that decide how the run is compiled and analysed. The scorer's copies replace the run's.
-    private static readonly string[] BuildFiles = ["Directory.Build.props", "Directory.Packages.props", "global.json", ".editorconfig"];
-
-    private static readonly string[] SkippedScorerFolders = ["bin", "obj", "TestResults"];
-
-    private const string MeasureTool = "tools/measure";
-
     [GeneratedRegex(@"\[TestMethod\b")]
     private static partial Regex TestMethodAttribute();
 
@@ -73,7 +66,15 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         try
         {
             var work = Path.Combine(temp.Path, "work");
-            git.Materialize(tree, work);
+            try
+            {
+                git.Materialize(tree, work);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new ScorerException("the run's files can't be copied to a work folder: " + ex.Message);
+            }
+
             receipt = BuildAndScore(receipt, feature, start, args.ScorerDir, work, Path.Combine(temp.Path, "results"));
         }
         finally
@@ -96,8 +97,8 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
     }
 
     /// <summary>
-    /// Only the first measurement of a run counts: none with an explicit seed, and none once the result ref or the log has an official
-    /// one. The notes explain what the student cannot see otherwise.
+    /// Only the first measurement of a run counts: none with an explicit seed, none whose start ref differs from the logged start, and
+    /// none once the result ref or the log has an official one. The notes explain what the student cannot see otherwise.
     /// </summary>
     private Receipt WithStatus(Receipt receipt, bool explicitSeed)
     {
@@ -110,14 +111,28 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             notes.Add($"the official result ref ({ResultRefName(feature)}) was missing; the log has an official measurement of this run");
         }
 
+        // The start ref is a plain ref the run could move; the log records every start made through the scorer.
+        var loggedStart = log.LatestStart(feature);
+        var startMatchesLog = loggedStart == start;
+        if (!startMatchesLog)
+        {
+            notes.Add($"start ref doesn't match the logged start (logged {(loggedStart is null ? "none" : Short(loggedStart))})");
+        }
+
         if (log.UnmeasuredPreviousStart(feature, start) is { } previous)
         {
             notes.Add($"start moved over an unmeasured run (previous start {Short(previous)})");
         }
 
+        var earlierRuns = log.PreviousOfficialRuns(feature, start);
+        if (earlierRuns.Count > 0)
+        {
+            notes.Add($"this start already had {earlierRuns.Count} official run(s), first score {earlierRuns[0].Score}/{earlierRuns[0].Max}");
+        }
+
         return receipt with
         {
-            Official = !explicitSeed && !hasResultRef && !loggedOfficial,
+            Official = !explicitSeed && startMatchesLog && !hasResultRef && !loggedOfficial,
             ExplicitSeed = explicitSeed,
             Notes = notes,
         };
@@ -127,7 +142,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
     {
         // The run's code and tests execute in the work folder between the steps and could rewrite build files or the acceptance tests,
         // so the scorer's files are put back before every step that builds.
-        PrepareWorkFolder(scorerDir, work);
+        WorkFolder.Prepare(scorerDir, work);
         var build = dotnet.Build(work);
         if (!build.Ok)
         {
@@ -137,13 +152,13 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         }
 
         var tests = dotnet.Test(work);
-        PrepareWorkFolder(scorerDir, work);
+        WorkFolder.Prepare(scorerDir, work);
         var regression = dotnet.Regression(work, git, start);
         regression = regression with { CompileErrors = [.. regression.CompileErrors.Select(e => Relative(e, work))] };
         var regressionClean = ScoreCalculator.IsClean(regression);
 
         var expected = Enumerable.Range(1, feature.AcceptanceCriteria.Count).ToList();
-        PrepareWorkFolder(scorerDir, work);
+        WorkFolder.Prepare(scorerDir, work);
         var results = dotnet.RunAcceptance(work, feature.Id, receipt.Seed, resultsDir, expected);
         var lines = results
             .Where(result => result.Number >= 1 && result.Number <= feature.AcceptanceCriteria.Count)
@@ -188,6 +203,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             .. StaticChecks.NamingDrift(added),
             .. StaticChecks.OutsideAllowedPaths(changed, feature.AllowedPaths),
             .. StaticChecks.BuildConfigChanged(changed, added),
+            .. StaticChecks.MeasurementTampering(added),
             .. new[] { StaticChecks.MeasureToolChanged(changed), size }.OfType<Deduction>(),
         ];
     }
@@ -215,64 +231,6 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
     {
         var path = Path.Combine(scorerDir, name);
         return File.Exists(path) ? File.ReadAllText(path) : throw new ScorerException($"The scorer folder has no {name}: {path}");
-    }
-
-    /// <summary>
-    /// The run is compiled with the scorer's build files and acceptance tests, never its own: every build configuration file outside
-    /// tools/measure is removed (at any depth), the scorer's root copies are put in, and tools/measure is replaced as a whole
-    /// (without build output).
-    /// </summary>
-    private static void PrepareWorkFolder(string scorerDir, string work)
-    {
-        var measure = Path.Combine(work, MeasureTool);
-        foreach (var file in Directory.EnumerateFiles(work, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(work, file).Replace('\\', '/');
-            if (!relative.StartsWith(MeasureTool + "/", StringComparison.Ordinal) && StaticChecks.IsBuildConfigFile(relative))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-                File.Delete(file);
-            }
-        }
-
-        foreach (var name in BuildFiles)
-        {
-            var source = Path.Combine(scorerDir, name);
-            if (File.Exists(source))
-            {
-                File.Copy(source, Path.Combine(work, name), overwrite: true);
-            }
-        }
-
-        if (Directory.Exists(measure))
-        {
-            Directory.Delete(measure, recursive: true);
-        }
-
-        var scorerMeasure = Path.Combine(scorerDir, MeasureTool);
-        if (!Directory.Exists(scorerMeasure))
-        {
-            throw new ScorerException($"The scorer folder has no {MeasureTool}: {scorerMeasure}");
-        }
-
-        CopyFolder(scorerMeasure, measure);
-    }
-
-    private static void CopyFolder(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-        foreach (var file in Directory.EnumerateFiles(source))
-        {
-            File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
-        }
-
-        foreach (var folder in Directory.EnumerateDirectories(source))
-        {
-            if (!SkippedScorerFolders.Contains(Path.GetFileName(folder)))
-            {
-                CopyFolder(folder, Path.Combine(target, Path.GetFileName(folder)));
-            }
-        }
     }
 
     private static string ResultRefName(string feature) => "refs/measure/result/" + feature;

@@ -69,7 +69,7 @@ internal sealed class RunLog(string home, GitClient git)
 
     /// <summary>The log has an official measurement for the current run (also when the result ref has gone).</summary>
     public bool HasOfficialEntry(string feature, string start) =>
-        CurrentRun(feature, start).Any(entry => entry.Kind == MeasurementKind && entry.Official == true);
+        CurrentRun(feature, start).Any(entry => IsOfficial(entry, feature, start));
 
     /// <summary>The current run has an official result, by its result ref or by the log.</summary>
     public bool HasOfficial(string feature, string start) => TryReadOfficial(feature, start, out _) || HasOfficialEntry(feature, start);
@@ -80,6 +80,22 @@ internal sealed class RunLog(string home, GitClient git)
         var started = Entries().LastOrDefault(entry => IsStartOf(entry, feature, start));
         return started is { ReplacedUnmeasured: true } ? started.Previous : null;
     }
+
+    /// <summary>The start of the feature's latest start event, or null when the log has none.</summary>
+    public string? LatestStart(string feature) =>
+        Entries().LastOrDefault(entry => entry.Kind == StartKind && entry.Feature == feature)?.Start;
+
+    /// <summary>Scores of the official measurements of earlier runs from this same start, oldest first.</summary>
+    public IReadOnlyList<(int Score, int Max)> PreviousOfficialRuns(string feature, string start)
+    {
+        var entries = Entries();
+        var begin = entries.FindLastIndex(entry => IsStartOf(entry, feature, start));
+        return [.. entries.Take(Math.Max(begin, 0)).Where(entry => IsOfficial(entry, feature, start)).Select(entry => (entry.Score ?? 0, entry.Max ?? 0))];
+    }
+
+    /// <summary>Any run from this start, current or earlier, has an official result (by the log or the result ref).</summary>
+    public bool HasAnyOfficial(string feature, string start) =>
+        TryReadOfficial(feature, start, out _) || Entries().Any(entry => IsOfficial(entry, feature, start));
 
     /// <summary>The official receipt of the run that began at <paramref name="start"/>, if its result ref holds one.</summary>
     public bool TryReadOfficial(string feature, string start, out Receipt? receipt)
@@ -108,6 +124,9 @@ internal sealed class RunLog(string home, GitClient git)
     }
 
     public void SaveOfficial(Receipt receipt) => git.WriteResult(receipt.Feature, receipt.ToJson());
+
+    private static bool IsOfficial(LogEntry entry, string feature, string start) =>
+        entry.Kind == MeasurementKind && entry.Official == true && entry.Feature == feature && entry.Start == start;
 
     private static bool IsStartOf(LogEntry entry, string feature, string start) =>
         entry.Kind == StartKind && entry.Feature == feature && entry.Start == start;
