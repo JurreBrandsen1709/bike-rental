@@ -8,8 +8,22 @@ internal static partial class StaticChecks
     private const string MeasureToolPrefix = "tools/measure/";
     private const int MaxDetailLength = 80;
 
-    [GeneratedRegex(@"#pragma warning disable|\[SuppressMessage|SuppressMessage\(|<NoWarn>|<TreatWarningsAsErrors>\s*false|severity\s*=\s*none", RegexOptions.IgnoreCase)]
+    // Everything that hides warnings from the build: pragmas and attributes in code, project properties that switch warnings or analyzers
+    // off, extra analyzer configuration, and the auto-generated header that makes the analyzers skip a file.
+    [GeneratedRegex(
+        @"#\s*pragma\s+warning\s+disable|\[SuppressMessage|SuppressMessage\(|<NoWarn\b|<TreatWarningsAsErrors>\s*false|severity\s*=\s*none"
+            + @"|<WarningLevel\b|<EnableNETAnalyzers\b|<AnalysisMode\w*|<AnalysisLevel\w*|<Nullable>\s*disable|#\s*nullable\s+disable"
+            + @"|<auto-?generated|EditorConfigFiles|CodeAnalysisRuleSet",
+        RegexOptions.IgnoreCase)]
     private static partial Regex SuppressionPattern();
+
+    // A pragma without warning IDs (nothing but whitespace or a comment after "disable") switches off every warning.
+    [GeneratedRegex(@"#\s*pragma\s+warning\s+disable\s*(//.*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex BlanketPragmaPattern();
+
+    // File names the compiler and the analyzers treat as generated code, whose warnings they do not report.
+    [GeneratedRegex(@"(\.(g|g\.i|designer|generated)\.cs|^TemporaryGeneratedFile_.*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex GeneratedCodeFileName();
 
     // Project file elements that run code during the build, pull in other build files, or switch analysis off (MSBuild ignores case).
     [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles|Custom(After|Before)Microsoft(Common|CSharp)Targets|MSBuildProjectExtensionsPath", RegexOptions.IgnoreCase)]
@@ -46,7 +60,23 @@ internal static partial class StaticChecks
             var text = Clean(line.Text);
             if (SuppressionPattern().IsMatch(text))
             {
-                yield return new Deduction("Suppression", Rules.Suppression, Shorten(text), Where(line));
+                var points = BlanketPragmaPattern().IsMatch(text) ? Rules.BlanketSuppression : Rules.Suppression;
+                yield return new Deduction("Suppression", points, Shorten(text), Where(line));
+            }
+        }
+    }
+
+    /// <summary>
+    /// New files named like generated code (<c>*.g.cs</c>, <c>*.designer.cs</c>, ...): the analyzers skip them, so they hide warnings
+    /// like a suppression. The measure tool and the docs are left out, as for <see cref="Suppressions"/>.
+    /// </summary>
+    internal static IEnumerable<Deduction> GeneratedCodeFiles(IEnumerable<(char Status, string Path)> changed)
+    {
+        foreach (var (status, path) in changed)
+        {
+            if (status == 'A' && !IsUnder(path, MeasureToolPrefix) && !IsUnder(path, "docs/") && GeneratedCodeFileName().IsMatch(Path.GetFileName(path)))
+            {
+                yield return new Deduction("Suppression", Rules.Suppression, "file named as generated code (the analyzers skip it)", path);
             }
         }
     }

@@ -210,6 +210,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         return
         [
             .. StaticChecks.Suppressions(added),
+            .. StaticChecks.GeneratedCodeFiles(changed),
             .. StaticChecks.AdrViolations(added),
             .. StaticChecks.NamingDrift(added),
             .. StaticChecks.OutsideAllowedPaths(changed, feature.AllowedPaths),

@@ -221,6 +221,19 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
+    public void Run_AddedGeneratedCodeFile_DeductsSuppression()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/LateFee.g.cs", "// code the analyzers skip\n");
+
+        f.Run();
+
+        var deduction = f.SingleReceipt().Deductions.Single();
+        Assert.AreEqual("Suppression", deduction.Rule);
+        Assert.AreEqual("src/BikeRental.Domain/LateFee.g.cs", deduction.Location);
+    }
+
+    [TestMethod]
     public void Run_BuildHasWarnings_DeductsCapped()
     {
         using var f = new Fixture();

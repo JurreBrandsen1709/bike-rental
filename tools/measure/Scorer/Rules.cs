@@ -12,6 +12,9 @@ internal static class Rules
     public const int WarningEach = 1;
     public const int WarningMax = 5;
     public const int Suppression = 2;
+
+    /// <summary>A <c>#pragma warning disable</c> without IDs hides every warning, so it costs as much as the warnings can.</summary>
+    public const int BlanketSuppression = WarningMax;
     public const int AdrViolation = 2;
     public const int DriftEach = 1;
     public const int DriftMax = 5;
