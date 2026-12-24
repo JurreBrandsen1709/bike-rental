@@ -1,0 +1,221 @@
+namespace Measure.Scorer.Tests;
+
+[TestClass]
+public sealed class GitClientTests
+{
+    private static readonly string[] ExpectedAandB = ["a.txt", "b.txt"];
+    private static readonly string[] ExpectedSrcFiles = ["src/a.txt", "src/deep/b.txt"];
+
+    private static GitClient ClientFor(TempRepo repo) => new(repo.Path, new ProcessRunner());
+
+    [TestMethod]
+    public void SnapshotTree_UntrackedAndModifiedFiles_IncludesBothAndLeavesIndexUntouched()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        repo.Commit("first");
+        repo.Write("a.txt", "two");
+        repo.Write("b.txt", "new");
+        var statusBefore = repo.Git("status", "--porcelain");
+
+        var tree = ClientFor(repo).SnapshotTree();
+
+        var files = repo.Git("ls-tree", "-r", "--name-only", tree).Split('\n');
+        CollectionAssert.AreEquivalent(ExpectedAandB, files);
+        Assert.AreEqual(statusBefore, repo.Git("status", "--porcelain"));
+    }
+
+    [TestMethod]
+    public void SnapshotTree_NothingCommittedYet_ReturnsTreeOfWorkingFolder()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+
+        var tree = ClientFor(repo).SnapshotTree();
+
+        Assert.AreEqual("a.txt", repo.Git("ls-tree", "-r", "--name-only", tree));
+    }
+
+    [TestMethod]
+    public void RecordStart_DirtyWorkingFolder_ThrowsScorerException()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        repo.Commit("first");
+        repo.Write("b.txt", "untracked");
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => ClientFor(repo).RecordStart("F2", at: null));
+
+        StringAssert.Contains(ex.Message, "Commit or stash your changes before start.");
+    }
+
+    [TestMethod]
+    public void RecordStart_CleanWorkingFolder_WritesStartRefToHead()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        var head = repo.Commit("first");
+        var client = ClientFor(repo);
+
+        client.RecordStart("F2", at: null);
+
+        Assert.AreEqual(head, client.ReadStart("F2"));
+        Assert.AreEqual(head, repo.Git("rev-parse", "refs/measure/start/F2"));
+    }
+
+    [TestMethod]
+    public void RecordStart_WithAt_WritesRefToThatCommitEvenWhenDirty()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        var first = repo.Commit("first");
+        repo.Write("a.txt", "two");
+        repo.Commit("second");
+        repo.Write("b.txt", "untracked");
+        var client = ClientFor(repo);
+
+        client.RecordStart("F2", at: first);
+
+        Assert.AreEqual(first, client.ReadStart("F2"));
+    }
+
+    [TestMethod]
+    public void RecordStart_Again_DeletesResultRef()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        var head = repo.Commit("first");
+        repo.Git("update-ref", "refs/measure/result/F2", head);
+        var client = ClientFor(repo);
+
+        client.RecordStart("F2", at: null);
+
+        Assert.AreEqual(string.Empty, repo.Git("for-each-ref", "refs/measure/result/"));
+    }
+
+    [TestMethod]
+    public void RecordStart_UnknownAt_ThrowsScorerException()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        repo.Commit("first");
+
+        Assert.ThrowsExactly<ScorerException>(() => ClientFor(repo).RecordStart("F2", at: "no-such-ref"));
+    }
+
+    [TestMethod]
+    public void ReadStart_NoStartRecorded_ReturnsNull()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        repo.Commit("first");
+
+        Assert.IsNull(ClientFor(repo).ReadStart("F2"));
+    }
+
+    [TestMethod]
+    public void Materialize_RepoPathWithSpace_WritesFilesOfTree()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/a.txt", "one");
+        repo.Write("b.txt", "two");
+        repo.Commit("first");
+        Assert.IsTrue(repo.Path.Contains(' '), "the temp repo path must contain a space");
+        var target = Path.Combine(repo.Path, "out dir");
+
+        ClientFor(repo).Materialize("HEAD", target);
+
+        Assert.AreEqual("one", File.ReadAllText(Path.Combine(target, "src", "a.txt")));
+        Assert.AreEqual("two", File.ReadAllText(Path.Combine(target, "b.txt")));
+    }
+
+    [TestMethod]
+    public void ChangedFiles_DeletedFile_ReportsStatusD()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        repo.Write("b.txt", "two");
+        var first = repo.Commit("first");
+        File.Delete(Path.Combine(repo.Path, "a.txt"));
+        repo.Write("c.txt", "three");
+        repo.Write("b.txt", "changed");
+        var second = repo.Commit("second");
+
+        var changed = ClientFor(repo).ChangedFiles(first, second);
+
+        CollectionAssert.AreEquivalent(
+            new[] { ('D', "a.txt"), ('M', "b.txt"), ('A', "c.txt") },
+            changed.ToArray());
+    }
+
+    [TestMethod]
+    public void Diff_PathFilter_OnlyContainsMatchingFiles()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/a.txt", "one\n");
+        repo.Write("other.txt", "x\n");
+        var first = repo.Commit("first");
+        repo.Write("src/a.txt", "one\ntwo\n");
+        repo.Write("other.txt", "y\n");
+        var second = repo.Commit("second");
+
+        var diff = ClientFor(repo).Diff(first, second, "src");
+
+        StringAssert.Contains(diff, "+++ b/src/a.txt");
+        Assert.IsFalse(diff.Contains("other.txt", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void NumStat_AddedAndRemovedLines_ReturnsTotals()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "1\n2\n3\n");
+        var first = repo.Commit("first");
+        repo.Write("a.txt", "1\nx\ny\n3\n4\n");
+        var second = repo.Commit("second");
+
+        var (added, removed) = ClientFor(repo).NumStat(first, second);
+
+        Assert.AreEqual(3, added);
+        Assert.AreEqual(1, removed);
+    }
+
+    [TestMethod]
+    public void ListFiles_PathPrefix_ReturnsFilesUnderPath()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/a.txt", "one");
+        repo.Write("src/deep/b.txt", "two");
+        repo.Write("c.txt", "three");
+        repo.Commit("first");
+
+        var files = ClientFor(repo).ListFiles("HEAD", "src");
+
+        CollectionAssert.AreEquivalent(ExpectedSrcFiles, files.ToArray());
+    }
+
+    [TestMethod]
+    public void ShortHash_Commit_ReturnsPrefixOfFullHash()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        var head = repo.Commit("first");
+
+        var shortHash = ClientFor(repo).ShortHash("HEAD");
+
+        Assert.IsTrue(head.StartsWith(shortHash, StringComparison.Ordinal));
+        Assert.IsTrue(shortHash.Length < head.Length);
+    }
+
+    [TestMethod]
+    public void ChangedFiles_UnknownRevision_ThrowsScorerExceptionWithGitOutput()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        repo.Commit("first");
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => ClientFor(repo).ChangedFiles("nope", "HEAD"));
+
+        StringAssert.Contains(ex.Message, "nope");
+    }
+}

@@ -1,0 +1,129 @@
+using System.Formats.Tar;
+
+namespace Measure.Scorer;
+
+/// <summary>
+/// Git operations the scorer needs. It never changes the student's index or working folder:
+/// the only thing it writes in the repo are refs under refs/measure/ and objects.
+/// </summary>
+internal sealed class GitClient(string repo, IProcessRunner runner)
+{
+    private const string ResultRefPrefix = "refs/measure/result/";
+
+    internal static string StartRef(string feature) => "refs/measure/start/" + feature;
+
+    /// <summary>
+    /// Records the commit a feature starts from. Without <paramref name="at"/> the working folder must be clean,
+    /// otherwise the start would not describe what the student begins with.
+    /// </summary>
+    internal void RecordStart(string feature, string? at)
+    {
+        if (at is null && Git(["status", "--porcelain"], optionalLocks: false).Trim().Length > 0)
+        {
+            throw new ScorerException("Commit or stash your changes before start.");
+        }
+
+        var commit = Git(["rev-parse", "--verify", (at ?? "HEAD") + "^{commit}"]).Trim();
+        Git(["update-ref", StartRef(feature), commit]);
+        Git(["update-ref", "-d", ResultRefPrefix + feature]);
+    }
+
+    internal string? ReadStart(string feature)
+    {
+        var result = Run(["rev-parse", "--verify", "--quiet", StartRef(feature) + "^{commit}"]);
+        return result.ExitCode == 0 ? result.Output.Trim() : null;
+    }
+
+    /// <summary>
+    /// Tree of the working folder (tracked, modified and untracked files, respecting .gitignore),
+    /// built in a copy of the index so the student's real index stays as it was.
+    /// </summary>
+    internal string SnapshotTree()
+    {
+        var indexPath = Path.GetFullPath(Git(["rev-parse", "--git-path", "index"]).Trim(), repo);
+        var copy = Path.Combine(Path.GetTempPath(), "measure-index-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (File.Exists(indexPath))
+            {
+                File.Copy(indexPath, copy);
+            }
+
+            var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = copy };
+            Git(["add", "-A", "."], env);
+            return Git(["write-tree"], env).Trim();
+        }
+        finally
+        {
+            File.Delete(copy);
+        }
+    }
+
+    /// <summary>Writes the files of <paramref name="treeish"/> into <paramref name="targetDir"/> (created when missing).</summary>
+    internal void Materialize(string treeish, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+        var archive = Path.Combine(Path.GetTempPath(), "measure-archive-" + Guid.NewGuid().ToString("N") + ".tar");
+        try
+        {
+            // --output keeps the binary tar out of the text-based process runner.
+            Git(["archive", "--format=tar", "--output", archive, treeish]);
+            TarFile.ExtractToDirectory(archive, targetDir, overwriteFiles: true);
+        }
+        finally
+        {
+            File.Delete(archive);
+        }
+    }
+
+    internal string Diff(string from, string to, params string[] paths) =>
+        Git(["diff", "-U0", "--no-color", "--no-renames", from, to, "--", .. paths]);
+
+    internal IReadOnlyList<(char Status, string Path)> ChangedFiles(string from, string to) =>
+        [.. Lines(Git(["diff", "--name-status", "--no-renames", from, to]))
+            .Select(line => line.Split('\t', 2))
+            .Select(parts => (parts[0][0], parts[1]))];
+
+    internal (int Added, int Removed) NumStat(string from, string to, params string[] paths)
+    {
+        var added = 0;
+        var removed = 0;
+        foreach (var parts in Lines(Git(["diff", "--numstat", "--no-renames", from, to, "--", .. paths])).Select(line => line.Split('\t')))
+        {
+            // Binary files show "-" for both counts and count as nothing.
+            added += int.TryParse(parts[0], out var a) ? a : 0;
+            removed += int.TryParse(parts[1], out var r) ? r : 0;
+        }
+
+        return (added, removed);
+    }
+
+    internal IReadOnlyList<string> ListFiles(string treeish, string path) =>
+        [.. Lines(Git(["ls-tree", "-r", "--name-only", treeish, "--", path]))];
+
+    internal string ShortHash(string rev) => Git(["rev-parse", "--short", rev]).Trim();
+
+    private static IEnumerable<string> Lines(string text) =>
+        text.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0);
+
+    private ProcessResult Run(IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null, bool optionalLocks = true)
+    {
+        // quotepath off keeps non-ASCII file names readable in diff and ls-tree output.
+        string[] prefix = ["-c", "core.quotepath=off"];
+        if (!optionalLocks)
+        {
+            // status refreshes the index by default; the scorer must leave the real index alone.
+            env = new Dictionary<string, string>(env ?? new Dictionary<string, string>()) { ["GIT_OPTIONAL_LOCKS"] = "0" };
+        }
+
+        return runner.Run("git", [.. prefix, .. args], repo, env);
+    }
+
+    private string Git(IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null, bool optionalLocks = true)
+    {
+        var result = Run(args, env, optionalLocks);
+        return result.ExitCode == 0
+            ? result.Output
+            : throw new ScorerException($"git {string.Join(' ', args)} failed (exit code {result.ExitCode}):{Environment.NewLine}{result.Output.TrimEnd()}");
+    }
+}
