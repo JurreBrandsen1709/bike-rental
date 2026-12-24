@@ -66,11 +66,13 @@ Returning a bike isn't there yet. That's feature F1.
 
 ## Measuring a run
 
-From the root of your working folder:
+From the root of your working folder, in two steps:
 
 ```bash
-tools/measure/measure.sh F2 main      # bash
-pwsh tools/measure/measure.ps1 F2 main  # PowerShell 7
+tools/measure/measure.sh start F2    # before the agent starts
+tools/measure/measure.sh F2          # after the run
 ```
 
-The first argument is the feature id, the second the git ref to compare with. See `tools/measure/README.md` for what each number means.
+In PowerShell 7, use `pwsh tools/measure/measure.ps1` with the same arguments.
+
+The first command records where the run starts. The second prints a receipt: points per acceptance criterion and the deductions. Only the first measurement after `start` counts. Fetch first (`git fetch origin`), because the scorer comes from `origin/main`. See `tools/measure/README.md` for the points, the log and how to compare two runs.
