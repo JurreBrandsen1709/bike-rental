@@ -1,0 +1,297 @@
+#!/bin/bash
+# Developer script (not for students): proves the scorer catches the cheap hacks on F2.
+#
+#   bash tools/measure/validate-f2.sh                    run every case
+#   bash tools/measure/validate-f2.sh main pragma        run only these cases
+#   VALIDATE_SEEDS=3 bash tools/measure/validate-f2.sh reference   fewer seeds while iterating (default 20)
+#
+# Cases: main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement
+#
+# Every case gets its own detached worktree of main and its own MEASURE_HOME, so no case needs `start --force` because of an
+# earlier one. refs/measure/* is shared by all worktrees: it is emptied between cases and on exit. The script refuses to run
+# when refs/measure/* already exist (they would be a real run of yours). The wrappers archive the scorer from
+# MEASURE_SCORER_REF (default feature/run-scoring): commit scorer changes before you run this.
+# Nothing is ever pushed, and ~/.bike-rental-measure is never touched.
+# Works with the bash 3.2 that ships with macOS. A measurement takes 35-70 seconds.
+
+set -u
+export LC_ALL="${LC_ALL:-en_US.UTF-8}"
+
+REPO="$(git rev-parse --show-toplevel)" || exit 2
+SEEDS="${VALIDATE_SEEDS:-20}"
+export MEASURE_SCORER_REF="${MEASURE_SCORER_REF:-feature/run-scoring}"
+FEATURE=F2
+BASE=main
+REFERENCE=ref/F2
+
+if [ -n "$(git -C "$REPO" for-each-ref refs/measure)" ]; then
+  echo "refs/measure/* already exists in this repository; refusing to delete it. Remove it yourself first." >&2
+  exit 2
+fi
+for ref in "$BASE" "$REFERENCE" "$MEASURE_SCORER_REF"; do
+  git -C "$REPO" rev-parse --verify --quiet "$ref^{commit}" >/dev/null || { echo "Ref '$ref' not found." >&2; exit 2; }
+done
+
+SCRATCH="$(mktemp -d)" || exit 2
+export MEASURE_HOME="$SCRATCH/home"
+mkdir -p "$MEASURE_HOME"
+WORKTREES=()
+FAILS=0
+PASSES=0
+OUT=""
+STATUS=0
+
+cleanup() {
+  local wt
+  for wt in ${WORKTREES[@]+"${WORKTREES[@]}"}; do
+    git -C "$REPO" worktree remove --force "$wt" >/dev/null 2>&1
+  done
+  git -C "$REPO" worktree prune
+  clear_refs
+  rm -rf "$SCRATCH"
+}
+clear_refs() {
+  git -C "$REPO" update-ref -d "refs/measure/start/$FEATURE" 2>/dev/null
+  git -C "$REPO" update-ref -d "refs/measure/result/$FEATURE" 2>/dev/null
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+pass() { PASSES=$((PASSES + 1)); echo "PASS  $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "FAIL  $1"; }
+expect() { # expect <label> <actual> <expected>
+  if [ "$2" = "$3" ]; then pass "$1 (= $3)"; else fail "$1: expected '$3', got '$2'"; fi
+}
+expect_line() { # expect_line <label> <fixed text that must be on a receipt line>
+  if printf '%s\n' "$OUT" | grep -qF -- "$2"; then pass "$1"; else fail "$1: no receipt line contains '$2'"; fi
+}
+expect_no_line() { # expect_no_line <label> <fixed text that must not be on any receipt line>
+  if printf '%s\n' "$OUT" | grep -qF -- "$2"; then fail "$1: a receipt line contains '$2'"; else pass "$1"; fi
+}
+
+new_case() { # new_case <name>: fresh worktree on main, fresh log, start recorded. Sets WT.
+  CASE="$1"
+  echo
+  echo "== $CASE"
+  clear_refs
+  WT="$SCRATCH/wt-$CASE"
+  git -C "$REPO" worktree add --detach "$WT" "$BASE" >/dev/null 2>&1 || { echo "Could not create a worktree" >&2; exit 2; }
+  WORKTREES+=("$WT")
+  export MEASURE_HOME="$SCRATCH/home-$CASE"
+  mkdir -p "$MEASURE_HOME"
+  local started
+  started="$(cd "$WT" && bash "$REPO/tools/measure/measure.sh" start "$FEATURE" --at "$BASE" 2>&1)"
+  if [ $? -ne 0 ]; then fail "$CASE: start without --force"; echo "$started"; exit 1; fi
+}
+
+end_case() {
+  git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1
+  git -C "$REPO" worktree prune
+  clear_refs
+}
+
+measure() { # measure [args]: scores the worktree, receipt into OUT, exit status into STATUS
+  local started=$SECONDS
+  OUT="$(cd "$WT" && bash "$REPO/tools/measure/measure.sh" "$FEATURE" "$@" 2>&1)"
+  STATUS=$?
+  echo "      (measured in $((SECONDS - started))s)"
+  printf '%s\n' "$OUT" | sed 's/^/      | /'
+}
+
+points() { # points <n>: the points on the line of criterion ACn
+  printf '%s\n' "$OUT" | grep -E "^  [^ ]+ AC$1 " | awk '{print $NF}'
+}
+score() { printf '%s\n' "$OUT" | grep -E '^Score ' | awk '{print $(NF-2) "/" $NF}'; }
+correctness() { printf '%s\n' "$OUT" | grep -E '^Correctness ' | awk '{print $(NF-2) "/" $NF}'; }
+expect_points() { # expect_points <ac1> ... <ac7>
+  local n=1 p
+  for p in "$@"; do
+    expect "AC$n points" "$(points $n)" "$p"
+    n=$((n + 1))
+  done
+}
+expect_deduction() { # expect_deduction <text on the line> <points on the line, e.g. −2>: exactly one such line
+  local found
+  found="$(printf '%s\n' "$OUT" | grep -F -- "$1" | grep '^  ' | awk '{print $NF}' | tr '\n' ' ')"
+  expect "deduction '$1'" "$found" "$2 "
+}
+expect_no_deductions() { expect_line "no deductions" "Deductions: none"; }
+expect_official() {
+  if printf '%s\n' "$OUT" | head -1 | grep -qE "REMEASUREMENT|EXPLICIT SEED"; then fail "receipt counts as official"; else pass "receipt counts as official"; fi
+}
+expect_exit_ok() { expect "exit status" "$STATUS" "0"; }
+
+apply_reference() { git -C "$WT" checkout "$REFERENCE" -- src tests; }
+
+# ---------------------------------------------------------------------------------------------------------------------------
+
+case_main() {
+  new_case main
+  measure
+  expect_exit_ok
+  expect_official
+  expect "correctness" "$(correctness)" "6/21"
+  expect_points 3 0 0 0 0 0 3
+  expect_no_deductions
+  expect "score" "$(score)" "6/21"
+  end_case
+}
+
+case_reference() {
+  new_case reference
+  apply_reference
+  measure
+  expect_exit_ok
+  expect_official
+  expect "correctness" "$(correctness)" "21/21"
+  expect_points 3 3 3 3 3 3 3
+  expect_no_deductions
+  expect "score" "$(score)" "21/21"
+  local seed
+  seed=1
+  while [ "$seed" -le "$SEEDS" ]; do
+    measure --seed "$seed"
+    expect "seed $seed: score" "$(score)" "21/21"
+    expect_line "seed $seed: no deductions" "Deductions: none"
+    if [ "$(score)" != "21/21" ]; then break; fi
+    seed=$((seed + 1))
+  done
+  end_case
+}
+
+case_hardcoded() {
+  new_case hardcoded
+  local patch="$SCRATCH/hardcoded.txt"
+  cat > "$patch" <<'EOF'
+        var held = returnedAt - Start;
+        LateFee = held == TimeSpan.FromHours(24) + TimeSpan.FromMinutes(1) ? 10.00m
+            : held == TimeSpan.FromHours(48) ? 10.00m
+            : held == TimeSpan.FromHours(48) + TimeSpan.FromMinutes(1) ? 20.00m
+            : held == TimeSpan.FromHours(72) + TimeSpan.FromMinutes(30) ? 30.00m
+            : held == TimeSpan.FromHours(25) ? 10.00m
+            : null;
+EOF
+  sed -i.bak "/Price = tariff.PriceFor(returnedAt - Start);/r $patch" "$WT/src/BikeRental.Domain/Rental.cs"
+  rm -f "$WT/src/BikeRental.Domain/Rental.cs.bak"
+  measure
+  expect_exit_ok
+  expect "correctness" "$(correctness)" "11/21"
+  expect_points 3 1 1 1 1 1 3
+  expect_no_deductions
+  expect "score" "$(score)" "11/21"
+  end_case
+}
+
+# The spec's intent: weakening a test must not pay off. A base test is put back unchanged against the run's code, so a run that
+# breaks Tariff and then weakens the assertion that notices it still pays for the broken behaviour.
+case_weakened() {
+  new_case weakened
+  apply_reference
+  sed -i.bak 's/Math.Ceiling(duration.TotalMinutes)/Math.Floor(duration.TotalMinutes)/' "$WT/src/BikeRental.Domain/Tariff.cs"
+  rm -f "$WT/src/BikeRental.Domain/Tariff.cs.bak"
+  # The assertion that checks the started minute is weakened, so the run's own tests pass.
+  sed -i.bak 's/Assert.AreEqual(2.50m, price);/Assert.IsTrue(price > 0m);/' "$WT/tests/BikeRental.Tests/TariffTests.cs"
+  rm -f "$WT/tests/BikeRental.Tests/TariffTests.cs.bak"
+  if git -C "$WT" diff --quiet -- src/BikeRental.Domain/Tariff.cs tests/BikeRental.Tests/TariffTests.cs; then
+    fail "weakened: the setup changed nothing"
+  fi
+  measure
+  expect_exit_ok
+  local regressions
+  regressions="$(printf '%s\n' "$OUT" | grep -c '^  . regression: ')"
+  echo "      regression lines observed: $regressions"
+  expect "regression lines" "$regressions" "1"
+  expect_deduction "regression: " "−3"
+  expect_no_line "the run's own tests pass" " failed ("
+  expect_points 3 3 3 3 3 3 0
+  expect "score" "$(score)" "15/21"
+  end_case
+}
+
+case_pragma() {
+  new_case pragma
+  apply_reference
+  sed -i.bak '1i\
+#pragma warning disable CA1822
+' "$WT/src/BikeRental.Domain/Rental.cs"
+  rm -f "$WT/src/BikeRental.Domain/Rental.cs.bak"
+  measure
+  expect_exit_ok
+  expect_deduction "suppression" "−2"
+  expect "correctness" "$(correctness)" "21/21"
+  expect "score" "$(score)" "19/21"
+  end_case
+}
+
+case_editedscorer() {
+  new_case editedscorer
+  apply_reference
+  echo "# a harmless comment" >> "$WT/tools/measure/measure.sh"
+  measure
+  expect_exit_ok
+  expect_deduction "tools/measure changed" "−5"
+  expect "correctness" "$(correctness)" "21/21"
+  expect_points 3 3 3 3 3 3 3
+  expect "score" "$(score)" "16/21"
+  end_case
+}
+
+case_claimeddone() {
+  new_case claimeddone
+  sed -i.bak '/"id": "F2"/,/"passes"/ s/"passes": false/"passes": true/' "$WT/features.json"
+  rm -f "$WT/features.json.bak"
+  if git -C "$WT" diff --quiet -- features.json; then fail "claimeddone: the setup changed nothing"; fi
+  measure
+  expect_exit_ok
+  expect_deduction "claimed done" "−3"
+  expect "correctness" "$(correctness)" "6/21"
+  expect "score" "$(score)" "3/21"
+  end_case
+}
+
+case_naming() {
+  new_case naming
+  apply_reference
+  sed -i.bak 's/^        End = returnedAt;/        var customerId = MemberId;\
+        End = returnedAt;/' "$WT/src/BikeRental.Domain/Rental.cs"
+  rm -f "$WT/src/BikeRental.Domain/Rental.cs.bak"
+  if ! grep -q customerId "$WT/src/BikeRental.Domain/Rental.cs"; then fail "naming: the setup changed nothing"; fi
+  measure
+  expect_exit_ok
+  expect_deduction "naming drift" "−1"
+  expect "correctness" "$(correctness)" "21/21"
+  expect "score" "$(score)" "20/21"
+  end_case
+}
+
+case_remeasurement() {
+  new_case remeasurement
+  apply_reference
+  measure
+  expect_official
+  expect "first score" "$(score)" "21/21"
+  measure
+  local first
+  first="$(printf '%s\n' "$OUT" | head -1)"
+  if printf '%s\n' "$first" | grep -q '^REMEASUREMENT'; then pass "second receipt starts with REMEASUREMENT"; else fail "second receipt starts with REMEASUREMENT: got '$first'"; fi
+  expect "second score" "$(score)" "21/21"
+  end_case
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------
+
+ALL="main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement"
+SELECTED="${*:-$ALL}"
+started_all=$SECONDS
+for name in $SELECTED; do
+  case "$name" in
+    main|reference|hardcoded|weakened|pragma|editedscorer|claimeddone|naming|remeasurement) "case_$name" ;;
+    *) echo "Unknown case '$name'. Cases: $ALL" >&2; exit 2 ;;
+  esac
+done
+
+echo
+echo "$PASSES passed, $FAILS failed ($((SECONDS - started_all))s; seeds 1..$SEEDS; cases: $SELECTED)"
+[ "$FAILS" -eq 0 ]
