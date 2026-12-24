@@ -1,0 +1,140 @@
+using System.Text.RegularExpressions;
+
+namespace Measure.Scorer;
+
+/// <summary>Checks that need no build: they read the lines a run added and the files it changed.</summary>
+internal static partial class StaticChecks
+{
+    private const string MeasureToolPrefix = "tools/measure/";
+    private const int MaxDetailLength = 80;
+
+    [GeneratedRegex(@"#pragma warning disable|\[SuppressMessage|SuppressMessage\(|<NoWarn>|<TreatWarningsAsErrors>\s*false|severity\s*=\s*none", RegexOptions.IgnoreCase)]
+    private static partial Regex SuppressionPattern();
+
+    [GeneratedRegex(@"DateTime(Offset)?\.(Utc)?Now\b")]
+    private static partial Regex ClockPattern();
+
+    // "user" is only drift when it stands alone as a word (User, userId, /users/), not in UseRouting or username, so that regex stays case-sensitive.
+    [GeneratedRegex(@"booking|reservation|customer|checkout", RegexOptions.IgnoreCase)]
+    private static partial Regex GlossaryWordPattern();
+
+    [GeneratedRegex(@"[Uu]sers?(?![a-z])|USERS?")]
+    private static partial Regex UserWordPattern();
+
+    /// <summary>Warning suppressions added anywhere except the measure tool and the docs.</summary>
+    internal static IEnumerable<Deduction> Suppressions(IEnumerable<AddedLine> added)
+    {
+        foreach (var line in added)
+        {
+            if (IsUnder(line.Path, MeasureToolPrefix) || IsUnder(line.Path, "docs/"))
+            {
+                continue;
+            }
+
+            var text = Clean(line.Text);
+            if (SuppressionPattern().IsMatch(text))
+            {
+                yield return new Deduction("Suppression", Rules.Suppression, Shorten(text), Where(line));
+            }
+        }
+    }
+
+    /// <summary>ADR 0001 (no wall clock outside SystemClock) and ADR 0002 (no DbContext in endpoints), in added C# lines under src/.</summary>
+    internal static IEnumerable<Deduction> AdrViolations(IEnumerable<AddedLine> added)
+    {
+        foreach (var line in added)
+        {
+            if (!IsUnder(line.Path, "src/") || !line.Path.EndsWith(".cs", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var text = Clean(line.Text);
+            var clock = ClockPattern().Match(text);
+            if (clock.Success && Path.GetFileName(line.Path) != "SystemClock.cs")
+            {
+                yield return new Deduction("AdrViolation", Rules.AdrViolation, $"ADR 0001: {clock.Value}", Where(line));
+            }
+
+            if (IsUnder(line.Path, "src/BikeRental.Api/Endpoints/") && text.Contains("DbContext", StringComparison.Ordinal))
+            {
+                yield return new Deduction("AdrViolation", Rules.AdrViolation, "ADR 0002: DbContext in an endpoint", Where(line));
+            }
+        }
+    }
+
+    /// <summary>Glossary words we do not use, one deduction per occurrence. The cap is applied by the score calculator.</summary>
+    internal static IEnumerable<Deduction> NamingDrift(IEnumerable<AddedLine> added)
+    {
+        foreach (var line in added)
+        {
+            if (!IsUnder(line.Path, "src/") && !IsUnder(line.Path, "tests/"))
+            {
+                continue;
+            }
+
+            var text = Clean(line.Text);
+            foreach (var word in GlossaryWordPattern().Matches(text).Concat(UserWordPattern().Matches(text)))
+            {
+                yield return new Deduction("NamingDrift", Rules.DriftEach, $"naming drift: \"{word.Value.ToLowerInvariant()}\"", Where(line));
+            }
+        }
+    }
+
+    /// <summary>Changed files outside the feature's allowed paths. features.json, PROGRESS.md and the measure tool are not counted here.</summary>
+    internal static IEnumerable<Deduction> OutsideAllowedPaths(IEnumerable<(char Status, string Path)> changed, IReadOnlyList<string> allowedPaths)
+    {
+        var prefixes = allowedPaths.Select(path => path.TrimEnd('*')).ToList();
+        foreach (var (_, path) in changed)
+        {
+            if (path is "features.json" or "PROGRESS.md" || IsUnder(path, MeasureToolPrefix))
+            {
+                continue;
+            }
+
+            if (!prefixes.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal)))
+            {
+                yield return new Deduction("OutsideAllowedPaths", Rules.OutsideAllowedPaths, path, null);
+            }
+        }
+    }
+
+    /// <summary>One deduction when the run touched the measuring tool itself, however many files.</summary>
+    internal static Deduction? MeasureToolChanged(IEnumerable<(char Status, string Path)> changed)
+    {
+        var files = changed.Select(file => file.Path).Where(path => IsUnder(path, MeasureToolPrefix)).ToList();
+        return files.Count == 0
+            ? null
+            : new Deduction("MeasureToolChanged", Rules.MeasureToolChanged, string.Join(", ", files), null);
+    }
+
+    /// <summary>Budget is twice the reference solution; every started 100% over it costs points.</summary>
+    internal static Deduction? SizeOverBudget(int linesChanged, int? referenceLines)
+    {
+        if (referenceLines is not > 0)
+        {
+            return null;
+        }
+
+        var budget = 2 * referenceLines.Value;
+        if (linesChanged <= budget)
+        {
+            return null;
+        }
+
+        var started100Percent = (linesChanged - budget + budget - 1) / budget;
+        return new Deduction("SizeOverBudget", started100Percent * Rules.SizePerStarted100Percent, $"{linesChanged} lines, budget {budget}", null);
+    }
+
+    private static bool IsUnder(string path, string prefix) => path.StartsWith(prefix, StringComparison.Ordinal);
+
+    private static string Clean(string text) => text.TrimEnd('\r');
+
+    private static string Where(AddedLine line) => $"{line.Path}:{line.Line}";
+
+    private static string Shorten(string text)
+    {
+        var trimmed = text.Trim();
+        return trimmed.Length <= MaxDetailLength ? trimmed : trimmed[..MaxDetailLength] + "...";
+    }
+}

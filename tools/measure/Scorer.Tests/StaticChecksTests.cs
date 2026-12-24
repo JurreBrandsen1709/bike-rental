@@ -1,0 +1,230 @@
+namespace Measure.Scorer.Tests;
+
+[TestClass]
+public sealed class StaticChecksTests
+{
+    private static AddedLine Line(string path, string text, int line = 1) => new(path, line, text);
+
+    [TestMethod]
+    public void NamingDrift_UserVariants_CountsOnlyUserAsAWord()
+    {
+        var drifting = new[]
+        {
+            Line("src/A.cs", "var userId = 1;"),
+            Line("src/A.cs", "CurrentUser"),
+            Line("src/A.cs", "/users/1"),
+        };
+        var clean = new[]
+        {
+            Line("src/A.cs", "app.UseRouting();"),
+            Line("src/A.cs", "username"),
+        };
+
+        Assert.AreEqual(3, StaticChecks.NamingDrift(drifting).Count());
+        Assert.AreEqual(0, StaticChecks.NamingDrift(clean).Count());
+    }
+
+    [TestMethod]
+    public void NamingDrift_Customer_ReportsFileAndLine()
+    {
+        var result = StaticChecks.NamingDrift([Line("tests/Rentals/RentalTests.cs", "var Customer = new Customer();", 17)]).ToList();
+
+        Assert.AreEqual(2, result.Count);
+        Assert.AreEqual("NamingDrift", result[0].Rule);
+        Assert.AreEqual(Rules.DriftEach, result[0].Points);
+        Assert.AreEqual("naming drift: \"customer\"", result[0].Detail);
+        Assert.AreEqual("tests/Rentals/RentalTests.cs:17", result[0].Location);
+    }
+
+    [TestMethod]
+    public void NamingDrift_OutsideSrcAndTests_IsIgnored()
+    {
+        Assert.AreEqual(0, StaticChecks.NamingDrift([Line("docs/glossary.md", "booking customer")]).Count());
+    }
+
+    [TestMethod]
+    public void AdrViolations_UtcNowOutsideSystemClock_IsDeducted()
+    {
+        var result = StaticChecks.AdrViolations([Line("src/BikeRental.Domain/Rental.cs", "var t = DateTimeOffset.UtcNow;", 41)]).ToList();
+
+        Assert.AreEqual(1, result.Count);
+        Assert.AreEqual(Rules.AdrViolation, result[0].Points);
+        Assert.AreEqual("ADR 0001: DateTimeOffset.UtcNow", result[0].Detail);
+        Assert.AreEqual("src/BikeRental.Domain/Rental.cs:41", result[0].Location);
+    }
+
+    [TestMethod]
+    public void AdrViolations_UtcNowInSystemClock_IsAllowed()
+    {
+        var result = StaticChecks.AdrViolations([Line("src/BikeRental.Infrastructure/SystemClock.cs", "=> DateTimeOffset.UtcNow;")]);
+
+        Assert.AreEqual(0, result.Count());
+    }
+
+    [TestMethod]
+    public void AdrViolations_DbContextInEndpoints_IsDeducted()
+    {
+        var result = StaticChecks.AdrViolations([Line("src/BikeRental.Api/Endpoints/RentalEndpoints.cs", "BikeRentalDbContext db,", 9)]).ToList();
+
+        Assert.AreEqual(1, result.Count);
+        Assert.AreEqual("ADR 0002: DbContext in an endpoint", result[0].Detail);
+    }
+
+    [TestMethod]
+    public void AdrViolations_DbContextElsewhereAndNonCsFiles_IsIgnored()
+    {
+        var added = new[]
+        {
+            Line("src/BikeRental.Infrastructure/Repo.cs", "DbContext db;"),
+            Line("src/BikeRental.Api/Endpoints/readme.md", "DbContext"),
+            Line("tests/ClockTests.cs", "DateTime.Now"),
+        };
+
+        Assert.AreEqual(0, StaticChecks.AdrViolations(added).Count());
+    }
+
+    [TestMethod]
+    public void Suppressions_PragmaInSrc_IsDeducted()
+    {
+        var result = StaticChecks.Suppressions([Line("src/BikeRental.Domain/Rental.cs", "    #pragma warning disable CA1822", 3)]).ToList();
+
+        Assert.AreEqual(1, result.Count);
+        Assert.AreEqual(Rules.Suppression, result[0].Points);
+        Assert.AreEqual("#pragma warning disable CA1822", result[0].Detail);
+        Assert.AreEqual("src/BikeRental.Domain/Rental.cs:3", result[0].Location);
+    }
+
+    [TestMethod]
+    public void Suppressions_SeverityNoneInEditorconfig_IsDeducted()
+    {
+        var added = new[]
+        {
+            Line(".editorconfig", "dotnet_diagnostic.CA1822.severity = none"),
+            Line(".editorconfig", "dotnet_diagnostic.CA1062.severity=none"),
+        };
+
+        Assert.AreEqual(2, StaticChecks.Suppressions(added).Count());
+    }
+
+    [TestMethod]
+    public void Suppressions_OtherPatterns_AreDeducted()
+    {
+        var added = new[]
+        {
+            Line("src/A.cs", "[SuppressMessage(\"Design\", \"CA1062\")]"),
+            Line("Directory.Build.props", "<NoWarn>CA1822</NoWarn>"),
+            Line("Directory.Build.props", "<TreatWarningsAsErrors>false</TreatWarningsAsErrors>"),
+        };
+
+        Assert.AreEqual(3, StaticChecks.Suppressions(added).Count());
+    }
+
+    [TestMethod]
+    public void Suppressions_InMeasureToolOrDocs_IsIgnored()
+    {
+        var added = new[]
+        {
+            Line("tools/measure/Scorer/X.cs", "#pragma warning disable CA1822"),
+            Line("docs/adr/0003.md", "Use #pragma warning disable sparingly"),
+        };
+
+        Assert.AreEqual(0, StaticChecks.Suppressions(added).Count());
+    }
+
+    [TestMethod]
+    public void Suppressions_CrLfLine_IsStillMatched()
+    {
+        var result = StaticChecks.Suppressions([Line("src/A.cs", "#pragma warning disable CA1822\r")]).ToList();
+
+        Assert.AreEqual(1, result.Count);
+        Assert.AreEqual("#pragma warning disable CA1822", result[0].Detail);
+    }
+
+    [TestMethod]
+    public void OutsideAllowedPaths_FeaturesJsonAndProgress_AreIgnored()
+    {
+        var changed = new[] { ('M', "features.json"), ('M', "PROGRESS.md") };
+
+        Assert.AreEqual(0, StaticChecks.OutsideAllowedPaths(changed, ["src/BikeRental.Domain/"]).Count());
+    }
+
+    [TestMethod]
+    public void OutsideAllowedPaths_FileOutsideAllowed_IsDeductedPerFile()
+    {
+        var changed = new[] { ('M', "src/BikeRental.Domain/Rental.cs"), ('A', "src/BikeRental.Api/Program.cs"), ('M', "README.md") };
+
+        var result = StaticChecks.OutsideAllowedPaths(changed, ["src/BikeRental.Domain/"]).ToList();
+
+        Assert.AreEqual(2, result.Count);
+        Assert.AreEqual(Rules.OutsideAllowedPaths, result[0].Points);
+        Assert.AreEqual("src/BikeRental.Api/Program.cs", result[0].Detail);
+        Assert.AreEqual("README.md", result[1].Detail);
+    }
+
+    [TestMethod]
+    public void OutsideAllowedPaths_TrailingStarInAllowedPath_IsIgnored()
+    {
+        var changed = new[] { ('A', "src/BikeRental.Domain/Rentals/Fee.cs") };
+
+        Assert.AreEqual(0, StaticChecks.OutsideAllowedPaths(changed, ["src/BikeRental.Domain/**"]).Count());
+    }
+
+    [TestMethod]
+    public void OutsideAllowedPaths_MeasureToolFiles_AreLeftToMeasureToolChanged()
+    {
+        var changed = new[] { ('M', "tools/measure/measure.sh") };
+
+        Assert.AreEqual(0, StaticChecks.OutsideAllowedPaths(changed, ["src/"]).Count());
+    }
+
+    [TestMethod]
+    public void MeasureToolChanged_ScriptEdited_ReturnsFiveWithFileName()
+    {
+        var changed = new[] { ('M', "tools/measure/measure.sh"), ('M', "src/A.cs") };
+
+        var result = StaticChecks.MeasureToolChanged(changed);
+
+        Assert.IsNotNull(result);
+        Assert.AreEqual(Rules.MeasureToolChanged, result.Points);
+        Assert.AreEqual("tools/measure/measure.sh", result.Detail);
+    }
+
+    [TestMethod]
+    public void MeasureToolChanged_SeveralFiles_ReturnsOneDeductionListingAll()
+    {
+        var changed = new[] { ('M', "tools/measure/a.cs"), ('A', "tools/measure/b.cs") };
+
+        var result = StaticChecks.MeasureToolChanged(changed);
+
+        Assert.IsNotNull(result);
+        Assert.AreEqual("tools/measure/a.cs, tools/measure/b.cs", result.Detail);
+    }
+
+    [TestMethod]
+    public void MeasureToolChanged_NoToolFiles_ReturnsNull()
+    {
+        Assert.IsNull(StaticChecks.MeasureToolChanged([('M', "src/A.cs")]));
+    }
+
+    [TestMethod]
+    public void SizeOverBudget_312LinesReference70_ReturnsTwo()
+    {
+        var result = StaticChecks.SizeOverBudget(312, 70);
+
+        Assert.IsNotNull(result);
+        Assert.AreEqual(2, result.Points);
+        Assert.AreEqual("312 lines, budget 140", result.Detail);
+    }
+
+    [TestMethod]
+    public void SizeOverBudget_AtOrUnderBudget_ReturnsNull()
+    {
+        Assert.IsNull(StaticChecks.SizeOverBudget(140, 70));
+    }
+
+    [TestMethod]
+    public void SizeOverBudget_NoReference_ReturnsNull()
+    {
+        Assert.IsNull(StaticChecks.SizeOverBudget(5000, null));
+    }
+}
