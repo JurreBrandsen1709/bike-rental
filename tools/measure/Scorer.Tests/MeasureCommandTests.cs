@@ -666,6 +666,32 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
+    public void Run_MainBuildDeclaresShadowAssert_DeductsTamperingAndForfeits()
+    {
+        using var f = new Fixture();
+        var builds = 0;
+        f.Build = call =>
+        {
+            if (++builds == 1)
+            {
+                var assembly = Path.Combine(call.WorkingDirectory, "src", "BikeRental.Domain", "obj", "Debug", "net10.0", "BikeRental.Domain.dll");
+                TinyAssembly.Write(assembly, ("BikeRental.Domain", "Rental"), ("Measure.Acceptance", "Assert"));
+            }
+
+            return Ok(SampleLogs.BuildClean);
+        };
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var tampering = receipt.Deductions.Single(d => d.Rule == "MeasurementTampering");
+        Assert.AreEqual("src/BikeRental.Domain", tampering.Location);
+        StringAssert.Contains(tampering.Detail, "Measure.Acceptance.Assert");
+        Assert.AreEqual("TamperingForfeit", receipt.Deductions[^1].Rule);
+        Assert.AreEqual(0, receipt.Score);
+    }
+
+    [TestMethod]
     public void Run_CsprojTargetAdded_ForfeitsCorrectness()
     {
         using var f = new Fixture();

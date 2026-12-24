@@ -162,6 +162,8 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             return receipt with { Warnings = build.Warnings, Criteria = criteria, Deductions = errors, Correctness = 0, Score = 0 };
         }
 
+        // Before anything else wipes obj/: the types the run's src declares, read from what was just built.
+        var foreignTypes = AssemblyScan.ForeignTypes(work).ToList();
         var tests = dotnet.Test(work);
         WorkFolder.Prepare(scorerDir, work);
         var regression = dotnet.Regression(work, git, start);
@@ -183,6 +185,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         }
 
         deductions.AddRange(StaticDeductions(feature, start, receipt.RunTree, receipt.LinesAdded + receipt.LinesRemoved));
+        deductions.AddRange(foreignTypes);
         var claimed = ScoreCalculator.ClaimedDone(ClaimsDone(receipt.RunTree, feature.Id), lines.Sum(l => l.Points), receipt.CorrectnessMax);
         if (claimed is not null)
         {
