@@ -147,7 +147,16 @@ internal static class Comparer
 
     private static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
 
-    private static string Key(Deduction d) => d.Rule + "|" + (d.Location ?? "detail:" + d.Detail);
+    // Rules that occur at most once per receipt and whose detail carries a number or a list that changes between runs (3 or 5 warnings,
+    // 312 or 410 lines). They are one line whatever the detail; the line shows the detail of the later side. The cap lines are like that too.
+    private static readonly HashSet<string> OncePerReceipt =
+    [
+        "Warning", "WarningCap", "NamingDriftCap", "SizeOverBudget", "ClaimedDone",
+        "BaseTestsDontCompile", "BaseTestsDidNotComplete", "MeasureToolChanged",
+    ];
+
+    private static string Key(Deduction d) =>
+        OncePerReceipt.Contains(d.Rule) ? d.Rule : d.Rule + "|" + (d.Location ?? "detail:" + d.Detail);
 
     private static string Shorten(string text) => text.Length <= TextWidth ? text : text[..(TextWidth - 1)].TrimEnd() + "…";
 

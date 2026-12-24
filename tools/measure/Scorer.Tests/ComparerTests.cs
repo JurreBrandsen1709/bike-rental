@@ -117,6 +117,46 @@ public sealed class ComparerTests
         StringAssert.EndsWith(lines[1], "0× → 1×");
     }
 
+    private static Deduction Warnings(int count) => ScoreCalculator.Warnings(count)!;
+
+    private static Deduction Size(int lines) => new("SizeOverBudget", 2, $"{lines} lines, budget 140", null);
+
+    [TestMethod]
+    public void Compare_WarningCountChanges_ShowsOneChangedLine()
+    {
+        var lines = LinesOf(Comparer.Compare([Make(Rules.PointsPerCriterion, Warnings(3))], [Make(Rules.PointsPerCriterion, Warnings(5))]));
+
+        Assert.HasCount(2, lines);
+        StringAssert.StartsWith(lines[0], "5 compiler warning(s) in the build");
+        StringAssert.EndsWith(lines[0], "−3 → −5 (−2)");
+        Assert.AreEqual("Score: 3/6 → 1/6 (−2)", lines[1]);
+    }
+
+    [TestMethod]
+    public void Compare_SizeChanges_ShowsOneChangedLine()
+    {
+        var text = Comparer.Compare([Make(Rules.PointsPerCriterion, Size(312))], [Make(Rules.PointsPerCriterion, new Deduction("SizeOverBudget", 3, "410 lines, budget 140", null))]);
+
+        var lines = LinesOf(text);
+        Assert.HasCount(2, lines);
+        StringAssert.StartsWith(lines[0], "size over budget: 410 lines, budget 140");
+        StringAssert.EndsWith(lines[0], "−2 → −3 (−1)");
+    }
+
+    [TestMethod]
+    public void Compare_SeveralReceiptsPerSide_AggregatesSingleOccurrenceRuleAcrossDetails()
+    {
+        var clean = Make(Rules.PointsPerCriterion);
+
+        var lines = LinesOf(Comparer.Compare(
+            [clean, Make(Rules.PointsPerCriterion, Warnings(1)), Make(Rules.PointsPerCriterion, Warnings(2))],
+            [Make(Rules.PointsPerCriterion, Warnings(3)), Make(Rules.PointsPerCriterion, Warnings(4)), Make(Rules.PointsPerCriterion, Warnings(5))]));
+
+        Assert.HasCount(2, lines);
+        StringAssert.EndsWith(lines[0], "found in 2/3 → 3/3 (avg −3)");
+        Assert.AreEqual("Average score: 5/6 → 2/6 (−3)", lines[1]);
+    }
+
     [TestMethod]
     public void Compare_CapLine_IsComparedLikeAnyOtherLine()
     {
