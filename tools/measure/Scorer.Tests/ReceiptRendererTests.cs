@@ -14,6 +14,14 @@ public sealed class ReceiptRendererTests
     }
 
     [TestMethod]
+    public void Markdown_ScorerRef_HeaderNamesRefAndCommit()
+    {
+        var first = LinesOf(ReceiptRenderer.Markdown(SampleReceipts.Partial() with { ScorerRef = "origin/main" }, showInputs: false))[0];
+
+        Assert.AreEqual("F2 Late fee for long rentals · run a1b2c3d since start 9f8e7d6 · scorer origin/main 3c4d5e6 · seed 48213", first);
+    }
+
+    [TestMethod]
     public void Markdown_Remeasurement_StartsWithRemeasurementLine()
     {
         var lines = LinesOf(ReceiptRenderer.Markdown(SampleReceipts.Partial(official: false), showInputs: false));

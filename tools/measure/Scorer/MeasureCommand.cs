@@ -9,6 +9,8 @@ namespace Measure.Scorer;
 /// </summary>
 internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, RunLog log, TextWriter output, TextWriter error)
 {
+    private const string DefaultScorerRef = "origin/main";
+
     [GeneratedRegex(@"\[TestMethod\b")]
     private static partial Regex TestMethodAttribute();
 
@@ -72,7 +74,8 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             Deductions: [],
             Correctness: 0,
             CorrectnessMax: feature.AcceptanceCriteria.Count * Rules.PointsPerCriterion,
-            Score: 0);
+            Score: 0,
+            ScorerRef: args.ScorerRef);
         var (added, removed) = git.NumStat(start, tree, "src", "tests");
         receipt = receipt with { LinesAdded = added, LinesRemoved = removed };
 
@@ -146,6 +149,12 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         if (!log.InDefaultHome)
         {
             notes.Add("log: " + log.Folder);
+        }
+
+        // Working on the scorer itself legitimately uses another ref; the workshop scores with origin/main.
+        if (receipt.ScorerRef is { } scorerRef && scorerRef != DefaultScorerRef)
+        {
+            notes.Add($"scorer from {scorerRef}, not {DefaultScorerRef}");
         }
 
         return receipt with

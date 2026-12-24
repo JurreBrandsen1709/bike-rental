@@ -31,7 +31,7 @@ commit="$(git -C "$root" rev-parse --short "$ref")"
 case "${1:-}" in
   start) cmd=start; shift; extra=(--repo "$root") ;;
   compare) cmd=compare; shift; extra=() ;;
-  *) cmd=measure; extra=(--repo "$root" --scorer-dir "$tmp" --scorer-commit "$commit") ;;
+  *) cmd=measure; extra=(--repo "$root" --scorer-dir "$tmp" --scorer-commit "$commit" --scorer-ref "$ref") ;;
 esac
 
 dotnet run --project "$tmp/tools/measure/Scorer" -c Release -- "$cmd" "$@" "${extra[@]}"

@@ -60,6 +60,12 @@ else
   fail "no 'outside allowedPaths: outside.md  −2' line in the receipt: $out"
 fi
 
+# 2b. the receipt names the ref the scorer came from, and says it is not origin/main.
+case "$out" in
+  *"· scorer $base "*"Info: scorer from $base, not origin/main"*) echo "PASS: the receipt names the scorer ref" ;;
+  *) fail "the receipt does not name the scorer ref '$base': $out" ;;
+esac
+
 # 3. compare passes its arguments through: a receipt against itself has no differences.
 receipt="$(printf '%s\n' "$out" | sed -n 's/^Receipt: //p')"
 if [ -f "$receipt" ]; then

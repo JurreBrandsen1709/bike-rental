@@ -687,6 +687,30 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
+    public void Run_ScorerFromOtherRef_HeaderNamesRefAndInfoSaysSo()
+    {
+        using var f = new Fixture();
+
+        f.Run(scorerRef: "feature/run-scoring");
+
+        var output = f.Output.ToString();
+        StringAssert.Contains(output, "· scorer feature/run-scoring 3c4d5e6 ·");
+        StringAssert.Contains(output, "Info: scorer from feature/run-scoring, not origin/main");
+        Assert.AreEqual("feature/run-scoring", f.SingleReceipt().ScorerRef);
+    }
+
+    [TestMethod]
+    public void Run_ScorerFromOriginMain_NoScorerInfoLine()
+    {
+        using var f = new Fixture();
+
+        f.Run(scorerRef: "origin/main");
+
+        StringAssert.Contains(f.Output.ToString(), "· scorer origin/main 3c4d5e6 ·");
+        Assert.DoesNotContain("Info: scorer from", f.Output.ToString());
+    }
+
+    [TestMethod]
     public void Run_LogOutsideHome_ReceiptSaysWhere()
     {
         using var f = new Fixture();
@@ -885,11 +909,11 @@ public sealed class MeasureCommandTests
             return JsonSerializer.Serialize(new { features = new[] { f2 } });
         }
 
-        public int Run(string feature = "F2", int? seed = null)
+        public int Run(string feature = "F2", int? seed = null, string? scorerRef = null)
         {
             var git = new GitClient(Repo.Path, new ProcessRunner());
             var command = new MeasureCommand(git, new DotnetSteps(Dotnet), new RunLog(_home, git), Output, Error);
-            return command.Run(new MeasureCommandArgs(feature, Repo.Path, _scorerDir, "3c4d5e6", seed));
+            return command.Run(new MeasureCommandArgs(feature, Repo.Path, _scorerDir, "3c4d5e6", seed, scorerRef));
         }
 
         public void Start(bool force = false, string? at = null)

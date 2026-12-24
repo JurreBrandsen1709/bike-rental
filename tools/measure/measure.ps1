@@ -25,12 +25,19 @@ $code = 2
 try {
     # The scorer and its build files come from the ref, so a run cannot change how it is scored.
     # Through a tar file, because PowerShell's pipeline is not safe for binary data.
+    # tar gets a relative path: GNU tar (Git for Windows) reads 'C:\...' as host 'C' and a remote path.
     $tar = Join-Path $tmp 'scorer.tar'
     git -C $root archive -o $tar $ref tools/measure features.json Directory.Build.props Directory.Packages.props global.json .editorconfig
     $archived = $LASTEXITCODE -eq 0
     if ($archived) {
-        tar -x -f $tar -C $tmp
-        $archived = $LASTEXITCODE -eq 0
+        Push-Location $tmp
+        try {
+            tar -x -f scorer.tar
+            $archived = $LASTEXITCODE -eq 0
+        }
+        finally {
+            Pop-Location
+        }
         Remove-Item $tar -ErrorAction SilentlyContinue
     }
     if (-not $archived) {
@@ -48,7 +55,7 @@ try {
             default {
                 $cmd = 'measure'
                 $rest = @($args)
-                $extra = @('--repo', $root, '--scorer-dir', $tmp, '--scorer-commit', $commit)
+                $extra = @('--repo', $root, '--scorer-dir', $tmp, '--scorer-commit', $commit, '--scorer-ref', $ref)
             }
         }
 

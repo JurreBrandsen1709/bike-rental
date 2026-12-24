@@ -53,8 +53,11 @@ internal static class ReceiptRenderer
         return Layout(rows);
     }
 
-    private static string Header(Receipt r) =>
-        $"{r.Feature} {r.Title} · run {Short(r.RunTree)} since start {Short(r.StartCommit)} · scorer {r.ScorerCommit} · seed {r.Seed.ToString(CultureInfo.InvariantCulture)}";
+    private static string Header(Receipt r)
+    {
+        var scorer = r.ScorerRef is null ? r.ScorerCommit : $"{r.ScorerRef} {r.ScorerCommit}";
+        return $"{r.Feature} {r.Title} · run {Short(r.RunTree)} since start {Short(r.StartCommit)} · scorer {scorer} · seed {r.Seed.ToString(CultureInfo.InvariantCulture)}";
+    }
 
     private static void AddCorrectness(List<(string, string?)> rows, Receipt receipt, bool showInputs)
     {

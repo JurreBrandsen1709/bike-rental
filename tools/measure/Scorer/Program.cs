@@ -7,7 +7,7 @@ internal abstract record Command;
 
 internal sealed record StartCommand(string Feature, string Repo, string? At, bool Force = false) : Command;
 
-internal sealed record MeasureCommandArgs(string Feature, string Repo, string ScorerDir, string ScorerCommit, int? Seed) : Command;
+internal sealed record MeasureCommandArgs(string Feature, string Repo, string ScorerDir, string ScorerCommit, int? Seed, string? ScorerRef = null) : Command;
 
 internal sealed record CompareCommand(IReadOnlyList<string> X, IReadOnlyList<string> Y) : Command;
 
@@ -18,7 +18,7 @@ internal static class Program
     private const string Usage = """
         Usage:
           measure start <feature> --repo <path> [--at <ref>] [--force]
-          measure measure <feature> --repo <path> --scorer-dir <path> --scorer-commit <sha> [--seed <int>]
+          measure measure <feature> --repo <path> --scorer-dir <path> --scorer-commit <sha> [--scorer-ref <name>] [--seed <int>]
           measure compare <receipt-x.json> <receipt-y.json>
           measure compare --x <receipt>... --y <receipt>...
 
@@ -129,7 +129,8 @@ internal static class Program
             Required(options, "--repo"),
             Required(options, "--scorer-dir"),
             Required(options, "--scorer-commit"),
-            seed);
+            seed,
+            options.GetValueOrDefault("--scorer-ref"));
     }
 
     private static CompareCommand ParseCompare(string[] args)

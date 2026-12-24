@@ -13,6 +13,15 @@ public sealed class ProgramArgsTests
     }
 
     [TestMethod]
+    public void ParseArgs_MeasureWithScorerRef_SetsScorerRef()
+    {
+        var command = Program.ParseArgs(
+            ["measure", "F2", "--repo", "/r", "--scorer-dir", "/s", "--scorer-commit", "abc1234", "--scorer-ref", "feature/run-scoring"]);
+
+        Assert.AreEqual("feature/run-scoring", Assert.IsInstanceOfType<MeasureCommandArgs>(command).ScorerRef);
+    }
+
+    [TestMethod]
     public void ParseArgs_StartWithAt_ReturnsStartCommandWithAt()
     {
         var command = Program.ParseArgs(["start", "F2", "--repo", "/r", "--at", "start/F2"]);
