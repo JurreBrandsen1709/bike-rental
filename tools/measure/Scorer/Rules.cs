@@ -30,5 +30,5 @@ internal static class Rules
         new HashSet<(string Feature, int Number)> { ("F2", 7) };
 
     /// <summary>Lines of the reference solution per feature id. A feature without an entry gets no size check.</summary>
-    public static IReadOnlyDictionary<string, int> ReferenceLines { get; } = new Dictionary<string, int>();
+    public static IReadOnlyDictionary<string, int> ReferenceLines { get; } = new Dictionary<string, int> { ["F2"] = 75 };
 }
