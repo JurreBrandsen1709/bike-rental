@@ -3,8 +3,11 @@ using System.Text;
 
 namespace Measure.Scorer;
 
-/// <summary>Exit code and the text the process wrote (stdout and stderr, in the order they arrived).</summary>
-internal sealed record ProcessResult(int ExitCode, string Output);
+/// <summary>
+/// Exit code and what the process wrote. <paramref name="Output"/> is stdout and stderr in the order they arrived (for error messages);
+/// <paramref name="StdOut"/> is stdout alone (for parsing).
+/// </summary>
+internal sealed record ProcessResult(int ExitCode, string Output, string StdOut);
 
 internal interface IProcessRunner
 {
@@ -39,9 +42,10 @@ internal sealed class ProcessRunner : IProcessRunner
         }
 
         var output = new StringBuilder();
+        var stdOut = new StringBuilder();
         var gate = new object();
 
-        void Append(string? line)
+        void Append(string? line, bool isStdOut)
         {
             if (line is null)
             {
@@ -51,12 +55,16 @@ internal sealed class ProcessRunner : IProcessRunner
             lock (gate)
             {
                 output.AppendLine(line);
+                if (isStdOut)
+                {
+                    stdOut.AppendLine(line);
+                }
             }
         }
 
         using var process = new Process { StartInfo = startInfo };
-        process.OutputDataReceived += (_, e) => Append(e.Data);
-        process.ErrorDataReceived += (_, e) => Append(e.Data);
+        process.OutputDataReceived += (_, e) => Append(e.Data, isStdOut: true);
+        process.ErrorDataReceived += (_, e) => Append(e.Data, isStdOut: false);
 
         try
         {
@@ -74,7 +82,7 @@ internal sealed class ProcessRunner : IProcessRunner
 
         lock (gate)
         {
-            return new ProcessResult(process.ExitCode, output.ToString());
+            return new ProcessResult(process.ExitCode, output.ToString(), stdOut.ToString());
         }
     }
 }

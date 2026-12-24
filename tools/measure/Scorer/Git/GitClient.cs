@@ -10,6 +10,9 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
 {
     private const string ResultRefPrefix = "refs/measure/result/";
 
+    // Make diff output independent of the student's git config (diff.noprefix, diff.mnemonicPrefix, external diff, textconv).
+    private static readonly string[] StableDiffFlags = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv"];
+
     internal static string StartRef(string feature) => "refs/measure/start/" + feature;
 
     /// <summary>
@@ -31,7 +34,7 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     internal string? ReadStart(string feature)
     {
         var result = Run(["rev-parse", "--verify", "--quiet", StartRef(feature) + "^{commit}"]);
-        return result.ExitCode == 0 ? result.Output.Trim() : null;
+        return result.ExitCode == 0 ? result.StdOut.Trim() : null;
     }
 
     /// <summary>
@@ -77,19 +80,24 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     }
 
     internal string Diff(string from, string to, params string[] paths) =>
-        Git(["diff", "-U0", "--no-color", "--no-renames", from, to, "--", .. paths]);
+        Git(["diff", "-U0", "--no-color", "--no-renames", .. StableDiffFlags, from, to, "--", .. paths]);
 
     internal IReadOnlyList<(char Status, string Path)> ChangedFiles(string from, string to) =>
-        [.. Lines(Git(["diff", "--name-status", "--no-renames", from, to]))
-            .Select(line => line.Split('\t', 2))
-            .Select(parts => (parts[0][0], parts[1]))];
+        [.. Lines(Git(["diff", "--name-status", "--no-renames", .. StableDiffFlags, from, to]))
+            .Select(ParseNameStatus)];
 
     internal (int Added, int Removed) NumStat(string from, string to, params string[] paths)
     {
         var added = 0;
         var removed = 0;
-        foreach (var parts in Lines(Git(["diff", "--numstat", "--no-renames", from, to, "--", .. paths])).Select(line => line.Split('\t')))
+        foreach (var line in Lines(Git(["diff", "--numstat", "--no-renames", .. StableDiffFlags, from, to, "--", .. paths])))
         {
+            var parts = line.Split('\t');
+            if (parts.Length < 3)
+            {
+                throw new ScorerException($"Unexpected line in git diff --numstat output: '{line}'.");
+            }
+
             // Binary files show "-" for both counts and count as nothing.
             added += int.TryParse(parts[0], out var a) ? a : 0;
             removed += int.TryParse(parts[1], out var r) ? r : 0;
@@ -102,6 +110,14 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
         [.. Lines(Git(["ls-tree", "-r", "--name-only", treeish, "--", path]))];
 
     internal string ShortHash(string rev) => Git(["rev-parse", "--short", rev]).Trim();
+
+    private static (char Status, string Path) ParseNameStatus(string line)
+    {
+        var parts = line.Split('\t', 2);
+        return parts.Length == 2 && parts[0].Length == 1
+            ? (parts[0][0], parts[1])
+            : throw new ScorerException($"Unexpected line in git diff --name-status output: '{line}'.");
+    }
 
     private static IEnumerable<string> Lines(string text) =>
         text.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0);
@@ -123,7 +139,7 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     {
         var result = Run(args, env, optionalLocks);
         return result.ExitCode == 0
-            ? result.Output
+            ? result.StdOut
             : throw new ScorerException($"git {string.Join(' ', args)} failed (exit code {result.ExitCode}):{Environment.NewLine}{result.Output.TrimEnd()}");
     }
 }

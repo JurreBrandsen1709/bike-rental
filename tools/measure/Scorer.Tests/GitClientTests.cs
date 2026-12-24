@@ -218,4 +218,73 @@ public sealed class GitClientTests
 
         StringAssert.Contains(ex.Message, "nope");
     }
+
+    [TestMethod]
+    public void Diff_PrefixAndExternalDiffConfig_StillYieldsAddedLinesWithRepoRelativePaths()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/a.txt", "one\n");
+        var first = repo.Commit("first");
+        repo.Write("src/a.txt", "one\ntwo\n");
+        var second = repo.Commit("second");
+
+        foreach (var (key, value) in new[] { ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.external", "false") })
+        {
+            repo.Git("config", key, value);
+            var lines = DiffParser.AddedLines(ClientFor(repo).Diff(first, second));
+
+            CollectionAssert.AreEqual(new[] { new AddedLine("src/a.txt", 2, "two") }, lines.ToArray(), key);
+        }
+    }
+
+    [TestMethod]
+    public void ShortHash_StderrWarningAlongsideStdout_ReturnsOnlyStdout()
+    {
+        var runner = new FakeRunner(new ProcessResult(0, "warning: something odd\nabc123\n", "abc123\n"));
+
+        var shortHash = new GitClient("/repo", runner).ShortHash("HEAD");
+
+        Assert.AreEqual("abc123", shortHash);
+    }
+
+    [TestMethod]
+    public void ChangedFiles_StderrWarningAlongsideStdout_IgnoresWarning()
+    {
+        var runner = new FakeRunner(new ProcessResult(0, "warning: odd\nM\ta.txt\n", "M\ta.txt\n"));
+
+        var changed = new GitClient("/repo", runner).ChangedFiles("a", "b");
+
+        CollectionAssert.AreEqual(new[] { ('M', "a.txt") }, changed.ToArray());
+    }
+
+    [TestMethod]
+    public void ChangedFiles_UnexpectedLine_ThrowsScorerException()
+    {
+        var runner = new FakeRunner(new ProcessResult(0, "garbage\n", "garbage\n"));
+
+        Assert.ThrowsExactly<ScorerException>(() => new GitClient("/repo", runner).ChangedFiles("a", "b"));
+    }
+
+    [TestMethod]
+    public void NumStat_UnexpectedLine_ThrowsScorerException()
+    {
+        var runner = new FakeRunner(new ProcessResult(0, "garbage\n", "garbage\n"));
+
+        Assert.ThrowsExactly<ScorerException>(() => new GitClient("/repo", runner).NumStat("a", "b"));
+    }
+
+    [TestMethod]
+    public void ShortHash_GitFails_ThrowsScorerExceptionWithCombinedOutput()
+    {
+        var runner = new FakeRunner(new ProcessResult(128, "fatal: bad revision\n", string.Empty));
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => new GitClient("/repo", runner).ShortHash("nope"));
+
+        StringAssert.Contains(ex.Message, "fatal: bad revision");
+    }
+
+    private sealed class FakeRunner(ProcessResult result) : IProcessRunner
+    {
+        public ProcessResult Run(string file, IReadOnlyList<string> args, string workingDirectory, IReadOnlyDictionary<string, string>? env = null) => result;
+    }
 }
