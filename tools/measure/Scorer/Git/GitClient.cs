@@ -109,6 +109,9 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     internal IReadOnlyList<string> ListFiles(string treeish, string path) =>
         [.. Lines(Git(["ls-tree", "-r", "--name-only", treeish, "--", path]))];
 
+    /// <summary>Text of <paramref name="path"/> as committed in <paramref name="rev"/> (git show rev:path).</summary>
+    internal string Show(string rev, string path) => Git(["show", rev + ":" + path]);
+
     internal string ShortHash(string rev) => Git(["rev-parse", "--short", rev]).Trim();
 
     private static (char Status, string Path) ParseNameStatus(string line)

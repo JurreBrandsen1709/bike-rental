@@ -26,6 +26,28 @@ public sealed class GitClientTests
     }
 
     [TestMethod]
+    public void Show_FileAtEarlierRevision_ReturnsContentOfThatRevision()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/sub dir/a.txt", "one\ntwo\n");
+        var first = repo.Commit("first");
+        repo.Write("tests/sub dir/a.txt", "changed\n");
+        repo.Commit("second");
+
+        Assert.AreEqual("one\ntwo\n", ClientFor(repo).Show(first, "tests/sub dir/a.txt"));
+    }
+
+    [TestMethod]
+    public void Show_UnknownPath_ThrowsScorerException()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "one");
+        var first = repo.Commit("first");
+
+        Assert.ThrowsExactly<ScorerException>(() => ClientFor(repo).Show(first, "missing.txt"));
+    }
+
+    [TestMethod]
     public void SnapshotTree_NothingCommittedYet_ReturnsTreeOfWorkingFolder()
     {
         using var repo = new TempRepo();
