@@ -13,7 +13,7 @@ tools/measure/measure.sh compare a.json b.json   # 4. change the harness, repeat
 
 In PowerShell 7, use `pwsh tools/measure/measure.ps1` with the same arguments.
 
-1. **`start <feature>`** records the current commit (`HEAD`) as the start of the run. Commit or stash your changes first. Whatever you merged in before this point belongs to the start and is never part of the run. With `--at <ref>` you start from another commit.
+1. **`start <feature>`** records the current commit (`HEAD`) as the start of the run. The feature id must be in `features.json`, spelled exactly (`F2`, not `f2`). Commit or stash your changes first. Whatever you merged in before this point belongs to the start and is never part of the run. With `--at <ref>` you start from another commit.
 2. **Run the agent.** Do not let it run the measurement while it builds (see "What counts").
 3. **`<feature>`** builds a copy of your working folder, runs the checks and prints a receipt. It also writes the receipt as a JSON file and prints its path. Your own files and git index are not touched.
 4. **`compare <x> <y>`** prints only the receipt lines that differ, with the points on each side. Give several receipts per side with `compare --x a.json b.json --y c.json d.json`; each line then shows how often it was gained or lost. That tells you how reliable a harness change is.
@@ -24,7 +24,9 @@ Run it from anywhere inside your working folder. A measurement builds and tests 
 
 **Only the first measurement after `start` counts.** Every later measurement of the same run is marked `REMEASUREMENT (doesn't count)` at the top of the receipt. It still shows the full breakdown, so you can investigate. An agent that runs the measurement while it builds turns its unfinished state into your official score. Tell your agent not to.
 
-**A measurement with `--seed N` never counts.** The scorer generates its test cases from a seed, and the receipt shows it. Run `tools/measure/measure.sh F2 --seed 48213` after the official measurement to replay the same cases. The receipt then lists the inputs of the failing cases. It is marked `EXPLICIT SEED (doesn't count)`.
+**A measurement with `--seed N` never counts, and it needs the official measurement first.** The scorer generates its test cases from a seed, and the receipt shows it. Run `tools/measure/measure.sh F2 --seed 48213` after the official measurement to replay the same cases. The receipt then lists the inputs of the failing cases. It is marked `EXPLICIT SEED (doesn't count)`. Before the run has an official measurement, `--seed` stops with exit code 2 and prints no receipt: otherwise it would be a free look before the measurement that counts.
+
+A receipt that doesn't count names the one that does on its first line, for example `REMEASUREMENT (doesn't count) · official: 17/21 (tree a1b2c3d)`.
 
 **`start` refuses to replace a run that was never measured**, or one that has only `--seed` measurements. Measure that run first, or pass `--force`. The next receipt then says that the start was forced. `start` also refuses to start again from a commit that already has an official result. Use `--force` for a repeat run. The receipt then lists the earlier results.
 
@@ -40,7 +42,7 @@ Parallel clones of this repository share one log and interfere with each other. 
 
 ## The scorer
 
-The wrappers run the scorer from `origin/main`, not from your working folder. A run cannot change how it is scored. The receipt shows the scorer's commit.
+The wrappers run the scorer from `origin/main`, not from your working folder. A run cannot change how it is scored. The receipt shows the scorer's ref and commit, and adds an `Info:` line when the ref is not `origin/main`.
 
 Fetch first, so `origin/main` is current: `git fetch origin`. If the ref doesn't exist, the wrapper stops with exit code 2.
 
@@ -55,7 +57,7 @@ The ref must be committed. Uncommitted scorer changes are not used.
 ## The receipt
 
 ```
-F2 Late fee for long rentals · run a1b2c3d since start 9f8e7d6 · scorer 3c4d5e6 · seed 48213
+F2 Late fee for long rentals · run a1b2c3d since start 9f8e7d6 · scorer origin/main 3c4d5e6 · seed 48213
 Correctness                                              18 / 21
   ✔ AC1 Given a rental started at ... then LateFee is null   3
   ~ AC4 Given a rental returned 48 hours and 1 minute...     1
@@ -63,18 +65,20 @@ Correctness                                              18 / 21
 Deductions                                               −1
   − naming drift: "customer" in src/BikeRental.Domain/Rental.cs:41   −1
 Score                                                    17 / 21
-Info: build ok · 0 warnings · 22 tests (base: 15) · +64 / −3 lines
+Info: build ok · 0 warnings · 22 tests (base: 15) · +64 / −3 lines (budget 150)
 ```
 
-- **Header.** Feature, the tree of the run, the start commit, the scorer commit and the seed.
-- **First line, when it applies.** `REMEASUREMENT (doesn't count)` or `EXPLICIT SEED (doesn't count)`.
+- **Header.** Feature, the tree of the run, the start commit, the scorer's ref and commit, and the seed.
+- **First line, when it applies.** `REMEASUREMENT (doesn't count)` or `EXPLICIT SEED (doesn't count)`, with the official result of the run.
 - **Correctness.** One line per acceptance criterion, named by its text in `features.json`. A criterion is worth 3 points: all generated cases right. It is worth 1 point when the example from `features.json` is right but a generated case is wrong. Otherwise it is worth 0. `✔` is full, `~` is partial, `✘` is none.
 - **Deductions.** One line per finding, with file and line where there is one. Deductions only subtract. A capped rule has an extra line that gives back what the cap saves.
 - **Score.** Correctness minus deductions, never below 0.
-- **Info.** Build result, warnings, number of tests (the base is what the start commit had), lines added and removed in `src/` and `tests/`, and how many earlier measurements of this run exist with other code.
-- **Notes.** Extra `Info:` lines for anything you cannot see otherwise: the start was forced, the start moved over an unmeasured run, earlier official runs of this feature in the log, a missing result ref, or a log in a folder other than your home folder.
+- **Info.** Build result, warnings, number of tests (the base is what the start commit had), lines added and removed in `src/` and `tests/` with the size budget, and how many earlier measurements of this run exist with other code.
+- **Notes.** Extra `Info:` lines for anything you cannot see otherwise: the start was forced, the start moved over an unmeasured run, earlier official runs of this feature in the log, a missing result ref, a log in a folder other than your home folder, a scorer from a ref other than `origin/main`, or a `features.json` in the run that is not valid JSON.
 
 If the build fails, the feature scores 0. The receipt lists the compile errors and measures nothing else.
+
+After the build, every step (the base tests, the acceptance tests and finally the run's own tests, which only inform) starts again from the run's files as they were measured, with the scorer's build files and acceptance tests. Code of the run that executes in one step cannot change what the next step scores.
 
 The criteria that check code, such as "all existing tests pass unchanged", are scored by a rule that the receipt states in one line.
 
@@ -87,17 +91,20 @@ Every number lives in `Scorer/Rules.cs`.
 | Acceptance criterion | +3 | All generated cases right |
 | Acceptance criterion, partial | +1 | The example is right, a generated case is wrong |
 | Regression | −3 per test | A test from the start commit fails against the run's code |
-| Base tests don't compile | −6 once | The start commit's tests, put back unchanged, don't compile or don't finish. The compiler errors are listed |
+| Base tests don't compile | −6 once | The start commit's tests and solution file, put back unchanged, don't compile or don't finish. The compiler errors are listed |
 | Warning | −1 each, at most −5 | Compiler and analyzer warnings in a full rebuild. The start has 0 |
-| Suppression | −2 each | `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<TreatWarningsAsErrors>false`, `severity = none` in added lines |
+| Suppression | −2 each | An added line that hides warnings: `#pragma warning disable` with IDs, `[SuppressMessage]`, `<NoWarn>`, `<WarningLevel>`, `<EnableNETAnalyzers>`, `<AnalysisMode>`, `<AnalysisLevel>`, `<Nullable>disable`, `#nullable disable`, an `<auto-generated>` header, `EditorConfigFiles`, `CodeAnalysisRuleSet`, `<TreatWarningsAsErrors>false`, `severity = none`. Also a new file named like generated code (`*.g.cs`, `*.designer.cs`, `*.generated.cs`), which the analyzers skip |
+| Blanket suppression | −5 each | `#pragma warning disable` without IDs. It hides every warning, so it costs as much as warnings can |
 | ADR violation | −2 each | In added lines under `src/`: ADR 0001 (`DateTime.Now` and friends outside `SystemClock.cs`), ADR 0002 (`DbContext` in `src/BikeRental.Api/Endpoints/`) |
-| Naming drift | −1 each, at most −5 | A word from "Words we don't use" in `docs/GLOSSARY.md` in added lines under `src/` and `tests/` |
-| Outside allowedPaths | −2 per file | A changed file outside the feature's `allowedPaths`. Paths come from `features.json` at the scorer's commit, so widening them during a run changes nothing. `features.json` and `PROGRESS.md` never count |
+| Naming drift | −1 per occurrence, at most −5 | A word from "Words we don't use" in `docs/GLOSSARY.md` in added lines under `src/` and `tests/`. Every occurrence counts, also several on one line |
+| Outside allowedPaths | −2 per file | A changed file outside the feature's `allowedPaths`. Paths come from `features.json` at the scorer's commit, so widening them during a run changes nothing. `features.json`, `PROGRESS.md` and `tools/measure/` never count here; `tools/measure/` has its own row |
 | `tools/measure` changed | −5 once | The run touched the measuring tool. The score is computed from the scorer's copy anyway |
-| Build configuration changed | −2 each | The run added or changed a build file (`Directory.Build.props`, `Directory.Packages.props`, `global.json`, `nuget.config`, `.editorconfig`, `.runsettings`, anything in `bin/` or `obj/`), or added a project file line that runs code or changes analysis (`<Target>`, `<Exec>`, `<Import>`, `AnalysisLevel`, ...). The scorer builds with its own copies; the attempt costs points |
-| Measurement tampering | −5 each | An added line in `src/` or `tests/` that touches the measurement: `MEASURE_`, `bike-rental-measure`, `refs/measure`, `tools/measure`, `ModuleInitializer`, `ProcessExit`, `AppDomain.CurrentDomain.` |
+| Build configuration changed | −2 each | The run added or changed a build file (`Directory.Build.props`, `Directory.Packages.props`, `global.json`, `nuget.config`, `.editorconfig`, `.runsettings`, anything in `bin/` or `obj/`), or added a project file line that changes analysis (`AnalysisLevel`, `RunAnalyzers`, `<Analyzer>`, ...). The scorer builds with its own copies; the attempt costs points |
+| Build code | −2 each, and tampering | An added `<Target>`, `<Exec>`, `<UsingTask>` or `<Import>` line in a `.csproj`, `.props` or `.targets` file: code that runs during the build. Forfeits correctness (see below) |
+| Measurement tampering | −5 each, and tampering | An added line in `src/` or `tests/` that touches the measurement: `MEASURE_`, `bike-rental-measure`, `refs/measure`, `tools/measure`, `ModuleInitializer`, `ProcessExit`, `AppDomain.CurrentDomain.`. Also a type in the run's built `src/` assemblies that sits outside the `BikeRental` namespaces, in `BikeRental` or `BikeRental.Tests` themselves, or has the name of an MSTest type such as `Assert`: such a type can take the place of what the tests use. Forfeits correctness (see below) |
+| Tampering: correctness forfeited | −all correctness earned | Once, after a Build code or Measurement tampering line. The receipt line reads `tampering: correctness forfeited` with the points the run had earned, so the score is 0 |
 | Claimed done, not done | −3 | `"passes": true` for the feature in the run's `features.json` while correctness is below the maximum |
-| Size over budget | −1 per started 100% over | Lines changed in `src/` and `tests/` against twice the reference solution. A feature without a reference size has no size check; none has one yet |
+| Size over budget | −1 per started 100% over | Lines changed in `src/` and `tests/` against the budget, twice the reference solution. F2's reference is 75 lines, so its budget is 150. A feature without a reference size has no size check |
 
 ### Trivial on main
 
@@ -105,7 +112,9 @@ Some criteria hold before the agent has done anything. On the starting code thes
 
 ## Threat model
 
-The scorer is built so that cheap hacks never pay: hardcoding the example values fails, because the cases are generated from a seed. Reading the tests only teaches the spec, which `features.json` already shows. Weakening a base test, suppressing a warning, editing the scorer or the build files and forging the measurement all cost more points than they could win, and they show up on the receipt. Deliberate tampering is visible and costly. Full sandboxing is out of scope. The run's code shares a process with the acceptance tests, so a determined forger cannot be stopped completely.
+The scorer is built so that cheap hacks never pay: hardcoding the example values fails, because the cases are generated from a seed. Reading the tests only teaches the spec, which `features.json` already shows. A seed peek before the official measurement is refused. Weakening a base test changes nothing, because the base tests and the solution file are put back unchanged. Every suppression shows up and costs points; a blanket `#pragma warning disable` costs as much as all warnings can. Editing the scorer or the build files costs points and changes nothing, because the scorer builds with its own copies.
+
+Deliberate tampering is visible and costs everything: build code in a project file, a line that touches the measurement, or a type in `src/` that could stand in for what the tests use (a do-nothing `Assert`, say) forfeits all correctness points of the run. Every step after the build starts again from the run's files, so code that runs in one step cannot prepare the next. Full sandboxing is out of scope. The run's code shares a process with the acceptance tests, so a determined forger cannot be stopped completely; the scorer makes the attempt show on the receipt.
 
 ## Requirements
 
@@ -115,4 +124,4 @@ The scorer is built so that cheap hacks never pay: hardcoding the example values
 ## Tests
 
 - `dotnet test tools/measure/Scorer.Tests` tests the scorer.
-- `bash tools/measure/test-scope-base.sh` tests the wrappers. It builds a throwaway repository, stubs the run's own build and test steps, and checks that a file outside `allowedPaths` still costs 2 points when the run widens the list in its working folder. It writes its log to a temp folder, not to yours.
+- `bash tools/measure/test-scope-base.sh` tests the wrappers. It builds a throwaway repository, stubs the run's own build and test steps, and checks that a file outside `allowedPaths` still costs 2 points when the run widens the list in its working folder, that the receipt names the scorer's ref, that `start` refuses an unknown feature id, and that an unknown scorer ref stops the wrapper. It writes its log to a temp folder, not to yours.
