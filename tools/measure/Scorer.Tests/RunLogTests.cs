@@ -117,7 +117,7 @@ public sealed class RunLogTests
             log.Append(receipt with { RunTree = "3333333333333333333333333333333333333333", StartCommit = "other" });
             log.Append(receipt with { RunTree = "4444444444444444444444444444444444444444", Feature = "F1" });
 
-            Assert.AreEqual(3, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree), "measurements of this run with other code");
+            Assert.AreEqual(4, log.CountEarlier("F2", SampleReceipts.Tree), "measurements of the feature with other code, whatever start they name");
         }
         finally
         {
@@ -130,7 +130,7 @@ public sealed class RunLogTests
     {
         var log = new RunLog(NewHome(), new GitClient(Path.GetTempPath(), new ProcessRunner()));
 
-        Assert.AreEqual(0, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree));
+        Assert.AreEqual(0, log.CountEarlier("F2", SampleReceipts.Tree));
     }
 
     [TestMethod]
@@ -142,9 +142,8 @@ public sealed class RunLogTests
             var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
             log.Append(SampleReceipts.Partial(official: true));
 
-            Assert.IsTrue(log.HasOfficialEntry("F2", SampleReceipts.Start));
-            Assert.IsFalse(log.HasOfficialEntry("F2", "other start"));
-            Assert.IsFalse(log.HasOfficialEntry("F1", SampleReceipts.Start));
+            Assert.IsTrue(log.HasOfficialEntry("F2"));
+            Assert.IsFalse(log.HasOfficialEntry("F1"));
         }
         finally
         {
@@ -163,7 +162,7 @@ public sealed class RunLogTests
             log.Append(SampleReceipts.Partial(official: true));
             log.AppendStart("F2", SampleReceipts.Start, SampleReceipts.Start, forced: false, replacedUnmeasured: false);
 
-            Assert.IsFalse(log.HasOfficialEntry("F2", SampleReceipts.Start), "a new start begins a new run, also from the same commit");
+            Assert.IsFalse(log.HasOfficialEntry("F2"), "a new start begins a new run, also from the same commit");
         }
         finally
         {
@@ -182,7 +181,7 @@ public sealed class RunLogTests
             log.AppendStart("F2", SampleReceipts.Start, SampleReceipts.Start, forced: false, replacedUnmeasured: false);
             log.Append(SampleReceipts.Partial() with { RunTree = "2222222222222222222222222222222222222222" });
 
-            Assert.AreEqual(1, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree));
+            Assert.AreEqual(1, log.CountEarlier("F2", SampleReceipts.Tree));
         }
         finally
         {
@@ -200,9 +199,10 @@ public sealed class RunLogTests
             log.AppendStart("F2", "old", null, forced: false, replacedUnmeasured: false);
             log.AppendStart("F2", SampleReceipts.Start, "old", forced: true, replacedUnmeasured: true);
 
-            Assert.AreEqual("old", log.UnmeasuredPreviousStart("F2", SampleReceipts.Start));
-            Assert.IsNull(log.UnmeasuredPreviousStart("F2", "old"));
-            Assert.IsNull(log.UnmeasuredPreviousStart("F1", SampleReceipts.Start));
+            Assert.AreEqual("old", log.UnmeasuredPreviousStart("F2"));
+            Assert.IsTrue(log.StartForced("F2"));
+            Assert.IsNull(log.UnmeasuredPreviousStart("F1"));
+            Assert.IsFalse(log.StartForced("F1"));
         }
         finally
         {
@@ -243,7 +243,7 @@ public sealed class RunLogTests
     }
 
     [TestMethod]
-    public void PreviousOfficialRuns_OfficialInEarlierRunsOnly_ReturnsThoseInOrder()
+    public void EarlierOfficialRuns_OfficialInEarlierRunsOfAnyStart_ReturnsThoseInOrder()
     {
         var home = NewHome();
         try
@@ -253,23 +253,56 @@ public sealed class RunLogTests
             log.AppendStart("F2", start, null, forced: false, replacedUnmeasured: false);
             log.Append(SampleReceipts.Partial() with { Official = true, Score = 12, CorrectnessMax = 21 });
             log.Append(SampleReceipts.Partial() with { Official = false, Score = 15 });
-            log.AppendStart("F2", start, start, forced: true, replacedUnmeasured: false);
-            log.Append(SampleReceipts.Partial() with { Official = true, Score = 18, CorrectnessMax = 21 });
+            log.AppendStart("F2", "other", start, forced: true, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial() with { StartCommit = "other", Official = true, Score = 18, CorrectnessMax = 21 });
+            log.Append(SampleReceipts.Partial() with { Feature = "F1", Official = true, Score = 1 });
             log.AppendStart("F2", start, start, forced: true, replacedUnmeasured: false);
             log.Append(SampleReceipts.Partial() with { Official = true, Score = 20, CorrectnessMax = 21 });
 
-            var previous = log.PreviousOfficialRuns("F2", start);
+            var previous = log.EarlierOfficialRuns("F2");
 
             Assert.HasCount(2, previous);
             Assert.AreEqual((12, 21), previous[0]);
             Assert.AreEqual((18, 21), previous[1]);
             Assert.IsTrue(log.HasAnyOfficial("F2", start));
-            Assert.IsFalse(log.HasAnyOfficial("F2", "other"));
+            Assert.IsTrue(log.HasAnyOfficial("F2", "other"));
+            Assert.IsFalse(log.HasAnyOfficial("F2", "never started"));
         }
         finally
         {
             Directory.Delete(home, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void HasOfficialEntry_PeekUnderAnotherStartAfterLatestStartEvent_Counts()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.AppendStart("F2", SampleReceipts.Start, null, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial(official: true) with { StartCommit = "moved by hand" });
+
+            Assert.IsTrue(log.HasOfficialEntry("F2"), "the run is the log's, not the start ref's");
+            Assert.AreEqual(1, log.CountEarlier("F2", SampleReceipts.Tree + "x"));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void InDefaultHome_TempHome_IsFalseAndFolderIsUnderIt()
+    {
+        var home = NewHome();
+        var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+
+        Assert.IsFalse(log.InDefaultHome);
+        Assert.AreEqual(Path.Combine(home, ".bike-rental-measure"), log.Folder);
+        var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Assert.IsTrue(new RunLog(userHome, new GitClient(home, new ProcessRunner())).InDefaultHome, "only reads the path, writes nothing");
     }
 }
 

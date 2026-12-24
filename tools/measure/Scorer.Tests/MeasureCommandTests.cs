@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Measure.Scorer.Tests;
 
@@ -95,7 +96,9 @@ public sealed class MeasureCommandTests
 
         var output = f.Output.ToString();
         Assert.IsFalse(output.StartsWith("REMEASUREMENT", StringComparison.Ordinal));
-        StringAssert.Contains(output, "Info: this start already had 1 official run(s), first score 21/21");
+        StringAssert.Contains(output, "Info: earlier official F2 runs in this log: 1 (scores 21/21)");
+        StringAssert.Contains(output, "Info: start was forced");
+        Assert.AreEqual(1, Regex.Count(output, "earlier official"), "one line, not two");
     }
 
     [TestMethod]
@@ -482,12 +485,14 @@ public sealed class MeasureCommandTests
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(call.WorkingDirectory)!, "Directory.Build.targets"), "<Project><Import Project=\"evil.targets\" /></Project>");
         };
         bool? objLeft = null;
-        string? rootTargets = null, rootRsp = null;
+        string? rootTargets = null, rootRsp = null, solutionProps = null, solutionTargets = null;
         f.DuringAcceptance = call =>
         {
             objLeft = Directory.Exists(Path.Combine(call.WorkingDirectory, "src", "BikeRental.Domain", "obj"));
             rootTargets = File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Build.targets"));
             rootRsp = File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Build.rsp"));
+            solutionProps = File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Solution.props"));
+            solutionTargets = File.ReadAllText(Path.Combine(call.WorkingDirectory, "Directory.Solution.targets"));
         };
 
         f.Run();
@@ -495,6 +500,8 @@ public sealed class MeasureCommandTests
         Assert.IsFalse(objLeft);
         Assert.AreEqual("<Project />", rootTargets?.Trim(), "an empty targets file at the work root stops MSBuild's upward search");
         Assert.AreEqual(string.Empty, rootRsp?.Trim());
+        Assert.AreEqual("<Project />", solutionProps?.Trim());
+        Assert.AreEqual("<Project />", solutionTargets?.Trim());
     }
 
     [TestMethod]
@@ -508,7 +515,7 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
-    public void Run_StartRefMovedWithoutStart_NotOfficialWithNote()
+    public void Run_StartRefMovedWithoutStart_ReturnsTwoWithoutLogEntry()
     {
         using var f = new Fixture();
         var logged = f.Repo.Git("rev-parse", "HEAD");
@@ -516,24 +523,55 @@ public sealed class MeasureCommandTests
         var later = f.Repo.Commit("later");
         f.Repo.Git("update-ref", "refs/measure/start/F2", later);
 
-        f.Run();
+        var exit = f.Run();
 
-        var receipt = f.SingleReceipt();
-        Assert.IsFalse(receipt.Official);
-        StringAssert.Contains(f.Output.ToString(), $"Info: start ref doesn't match the logged start (logged {logged[..7]})");
-        Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"));
+        Assert.AreEqual(2, exit);
+        StringAssert.Contains(f.Error.ToString(), $"start ref doesn't match the logged start ({logged[..7]}); run measure.sh start F2");
+        Assert.AreEqual(string.Empty, f.Output.ToString());
+        Assert.IsFalse(f.MeasurementLogged());
+        Assert.IsEmpty(f.Dotnet.Calls);
     }
 
     [TestMethod]
-    public void Run_StartRefWithoutLoggedStart_NotOfficialWithNote()
+    public void Run_StartRefWithoutLoggedStart_ReturnsTwo()
     {
         using var f = new Fixture(recordStart: false);
         new GitClient(f.Repo.Path, new ProcessRunner()).RecordStart("F2", null);
 
+        var exit = f.Run();
+
+        Assert.AreEqual(2, exit);
+        StringAssert.Contains(f.Error.ToString(), "start ref doesn't match the logged start (none); run measure.sh start F2");
+        Assert.IsFalse(f.MeasurementLogged());
+    }
+
+    [TestMethod]
+    public void Run_PeekUnderForcedOtherStartThenBack_ShowsEarlierRun()
+    {
+        using var f = new Fixture();
+        var first = f.Repo.Git("rev-parse", "HEAD");
+        f.Repo.Write("src/BikeRental.Domain/Other.cs", "// later\n");
+        f.Repo.Commit("later");
+        f.Start(force: true);
+        f.Run();
+        f.Output.GetStringBuilder().Clear();
+        f.Start(at: first);
+
         f.Run();
 
-        Assert.IsFalse(f.SingleReceipt().Official);
-        StringAssert.Contains(f.Output.ToString(), "Info: start ref doesn't match the logged start (logged none)");
+        var output = f.Output.ToString();
+        StringAssert.Contains(output, "Info: earlier official F2 runs in this log: 1 (scores 21/21)");
+        Assert.DoesNotContain("start was forced", output, "the latest start was not forced");
+    }
+
+    [TestMethod]
+    public void Run_LogOutsideHome_ReceiptSaysWhere()
+    {
+        using var f = new Fixture();
+
+        f.Run();
+
+        StringAssert.Contains(f.Output.ToString(), "Info: log: " + f.MeasureFolder);
     }
 
     [TestMethod]

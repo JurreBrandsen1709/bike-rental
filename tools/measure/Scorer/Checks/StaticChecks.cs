@@ -11,8 +11,8 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"#pragma warning disable|\[SuppressMessage|SuppressMessage\(|<NoWarn>|<TreatWarningsAsErrors>\s*false|severity\s*=\s*none", RegexOptions.IgnoreCase)]
     private static partial Regex SuppressionPattern();
 
-    // Project file elements that run code during the build, pull in other build files, or switch analysis off.
-    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles")]
+    // Project file elements that run code during the build, pull in other build files, or switch analysis off (MSBuild ignores case).
+    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles|Custom(After|Before)Microsoft(Common|CSharp)Targets|MSBuildProjectExtensionsPath", RegexOptions.IgnoreCase)]
     private static partial Regex BuildSettingPattern();
 
     // File names MSBuild, NuGet, the SDK resolver, VSTest, the IDE or the analyzers pick up by themselves, at any depth (case-insensitive).

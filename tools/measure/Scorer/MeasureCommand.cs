@@ -35,6 +35,13 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             ?? throw new ScorerException($"Unknown feature '{args.Feature}' in the scorer's features.json.");
         var start = git.ReadStart(feature.Id)
             ?? throw new ScorerException($"No start for {feature.Id}. Run: measure.sh start {feature.Id}");
+        var loggedStart = log.LatestStart(feature.Id);
+        if (loggedStart != start)
+        {
+            throw new ScorerException(
+                $"start ref doesn't match the logged start ({(loggedStart is null ? "none" : Short(loggedStart))}); run measure.sh start {feature.Id}");
+        }
+
         var seed = args.Seed ?? Random.Shared.Next(1, 100000);
         var tree = git.SnapshotTree();
 
@@ -46,7 +53,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             ScorerCommit: args.ScorerCommit,
             Seed: seed,
             Official: false,
-            EarlierMeasurements: log.CountEarlier(feature.Id, start, tree),
+            EarlierMeasurements: log.CountEarlier(feature.Id, tree),
             BuildOk: false,
             Warnings: 0,
             Tests: null,
@@ -97,42 +104,45 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
     }
 
     /// <summary>
-    /// Only the first measurement of a run counts: none with an explicit seed, none whose start ref differs from the logged start, and
-    /// none once the result ref or the log has an official one. The notes explain what the student cannot see otherwise.
+    /// Only the first measurement of a run counts: none with an explicit seed, and none once the result ref or the log has an official
+    /// one for the feature's current run. The notes explain what the student cannot see otherwise.
     /// </summary>
     private Receipt WithStatus(Receipt receipt, bool explicitSeed)
     {
         var (feature, start) = (receipt.Feature, receipt.StartCommit);
         var hasResultRef = log.TryReadOfficial(feature, start, out _);
-        var loggedOfficial = log.HasOfficialEntry(feature, start);
+        var loggedOfficial = log.HasOfficialEntry(feature);
         var notes = new List<string>();
+        if (log.StartForced(feature))
+        {
+            notes.Add("start was forced");
+        }
+
+        if (log.UnmeasuredPreviousStart(feature) is { } previous)
+        {
+            notes.Add($"start moved over an unmeasured run (previous start {Short(previous)})");
+        }
+
+        var earlierRuns = log.EarlierOfficialRuns(feature);
+        if (earlierRuns.Count > 0)
+        {
+            var scores = string.Join(", ", earlierRuns.Select(run => $"{run.Score}/{run.Max}"));
+            notes.Add($"earlier official {feature} runs in this log: {earlierRuns.Count} (scores {scores})");
+        }
+
         if (!hasResultRef && loggedOfficial)
         {
             notes.Add($"the official result ref ({ResultRefName(feature)}) was missing; the log has an official measurement of this run");
         }
 
-        // The start ref is a plain ref the run could move; the log records every start made through the scorer.
-        var loggedStart = log.LatestStart(feature);
-        var startMatchesLog = loggedStart == start;
-        if (!startMatchesLog)
+        if (!log.InDefaultHome)
         {
-            notes.Add($"start ref doesn't match the logged start (logged {(loggedStart is null ? "none" : Short(loggedStart))})");
-        }
-
-        if (log.UnmeasuredPreviousStart(feature, start) is { } previous)
-        {
-            notes.Add($"start moved over an unmeasured run (previous start {Short(previous)})");
-        }
-
-        var earlierRuns = log.PreviousOfficialRuns(feature, start);
-        if (earlierRuns.Count > 0)
-        {
-            notes.Add($"this start already had {earlierRuns.Count} official run(s), first score {earlierRuns[0].Score}/{earlierRuns[0].Max}");
+            notes.Add("log: " + log.Folder);
         }
 
         return receipt with
         {
-            Official = !explicitSeed && startMatchesLog && !hasResultRef && !loggedOfficial,
+            Official = !explicitSeed && !hasResultRef && !loggedOfficial,
             ExplicitSeed = explicitSeed,
             Notes = notes,
         };

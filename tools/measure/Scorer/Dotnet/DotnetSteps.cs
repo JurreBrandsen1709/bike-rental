@@ -62,12 +62,19 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     internal RegressionResult Regression(string workDir, GitClient git, string start)
     {
         var baseFiles = git.ListFiles(start, BaseTestsFolder);
-        RemoveFilesNotIn(Path.Combine(workDir, BaseTestsFolder), workDir, baseFiles);
-        foreach (var path in baseFiles)
+        try
         {
-            var target = Path.Combine(workDir, path);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, git.Show(start, path));
+            RemoveFilesNotIn(Path.Combine(workDir, BaseTestsFolder), workDir, baseFiles);
+            foreach (var path in baseFiles)
+            {
+                var target = Path.Combine(workDir, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllText(target, git.Show(start, path));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw WorkFolder.Modified(ex);
         }
 
         var build = Build(workDir);

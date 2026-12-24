@@ -24,9 +24,6 @@ internal static class Program
 
         start refuses to replace a start that was never measured; --force does it anyway, and the next receipt says so.
         A measurement with --seed never counts: use it to investigate failing cases.
-
-        Environment:
-          MEASURE_HOME  folder that holds .bike-rental-measure/ (log and receipts); default: your home folder
         """;
 
     private const string HomeVariable = "MEASURE_HOME";
@@ -77,7 +74,8 @@ internal static class Program
         return 2;
     }
 
-    // MEASURE_HOME lets tests and scripts keep their log away from the student's real one.
+    // MEASURE_HOME is an undocumented hook for tests and scripts to keep their log away from the student's real one.
+    // A receipt measured with another log folder says where its log is.
     private static string Home() =>
         Environment.GetEnvironmentVariable(HomeVariable) is { Length: > 0 } home
             ? home

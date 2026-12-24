@@ -119,6 +119,36 @@ public sealed class DotnetStepsTests
     }
 
     [TestMethod]
+    public void Regression_TestsFolderLockedByRun_ThrowsScorerException()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Uses Unix permissions to make a folder undeletable.");
+            return;
+        }
+
+        using var repo = new TempRepo();
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var locked = Path.Combine(work.Path, "tests", "locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(locked, "Added.cs"), "// added by the run\n");
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var ex = Assert.ThrowsExactly<ScorerException>(() =>
+                new DotnetSteps(new FakeProcessRunner(Ok(SampleLogs.BuildClean))).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start));
+
+            StringAssert.StartsWith(ex.Message, "the run modified the work folder so it can't be prepared: ");
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [TestMethod]
     public void Regression_RunWeakenedBaseTest_OverwritesItWithBaseContent()
     {
         using var repo = new TempRepo();

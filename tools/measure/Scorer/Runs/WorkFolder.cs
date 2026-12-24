@@ -18,6 +18,8 @@ internal static class WorkFolder
         (".editorconfig", null),
         ("Directory.Build.targets", "<Project />\n"),
         ("Directory.Build.rsp", string.Empty),
+        ("Directory.Solution.props", "<Project />\n"),
+        ("Directory.Solution.targets", "<Project />\n"),
     ];
 
     private static readonly string[] SkippedScorerFolders = ["bin", "obj", "TestResults"];
@@ -61,9 +63,12 @@ internal static class WorkFolder
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new ScorerException("the run modified the work folder so it can't be prepared: " + ex.Message);
+            throw Modified(ex);
         }
     }
+
+    /// <summary>The error for a work folder that the run's code left in a state the scorer cannot change (locked or read-only files).</summary>
+    public static ScorerException Modified(Exception ex) => new("the run modified the work folder so it can't be prepared: " + ex.Message);
 
     private static void RemoveBuildConfig(string folder, string work)
     {

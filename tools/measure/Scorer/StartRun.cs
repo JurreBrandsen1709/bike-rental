@@ -11,8 +11,8 @@ internal sealed class StartRun(GitClient git, RunLog log, TextWriter output)
     {
         var feature = command.Feature;
 
-        // Without the ref (deleted by hand) the log still knows the previous start.
-        var previous = git.ReadStart(feature) ?? log.LatestStart(feature);
+        // The log is authoritative: the start ref is a plain ref that can be moved or deleted by hand.
+        var previous = log.LatestStart(feature) ?? git.ReadStart(feature);
         var target = git.ResolveCommit(command.At ?? "HEAD");
         var replacesUnmeasured = previous is not null && previous != target && !log.HasOfficial(feature, previous);
         if (!command.Force)

@@ -35,7 +35,7 @@ public sealed class StartRunTests
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
 
         Assert.AreEqual(f.Second, f.Git.ReadStart("F2"));
-        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2", f.Second));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2"));
     }
 
     [TestMethod]
@@ -48,7 +48,7 @@ public sealed class StartRunTests
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second));
 
         Assert.AreEqual(f.Second, f.Git.ReadStart("F2"));
-        Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2", f.Second));
+        Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2"));
     }
 
     [TestMethod]
@@ -60,7 +60,7 @@ public sealed class StartRunTests
         f.Start(new StartCommand("F2", f.Repo.Path, null));
 
         Assert.AreEqual(f.First, f.Git.ReadStart("F2"));
-        Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2", f.First));
+        Assert.IsNull(f.Log.UnmeasuredPreviousStart("F2"));
     }
 
     [TestMethod]
@@ -74,7 +74,7 @@ public sealed class StartRunTests
 
         StringAssert.Contains(ex.Message, "never measured");
         f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
-        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2", f.Second));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2"));
     }
 
     [TestMethod]
@@ -102,6 +102,21 @@ public sealed class StartRunTests
         f.Log.Append(SampleReceipts.Partial() with { StartCommit = f.Second, Official = true });
 
         Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, f.First)));
+    }
+
+    [TestMethod]
+    public void Run_RefMovedByHandThenStartThere_RequiresForce()
+    {
+        using var f = new Fixture();
+        f.Start(new StartCommand("F2", f.Repo.Path, null));
+        f.Repo.Git("update-ref", "refs/measure/start/F2", f.Second);
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand("F2", f.Repo.Path, f.Second)));
+
+        StringAssert.Contains(ex.Message, $"already has a start ({f.First[..7]}) that was never measured");
+        f.Start(new StartCommand("F2", f.Repo.Path, f.Second, Force: true));
+        Assert.AreEqual(f.First, f.Log.UnmeasuredPreviousStart("F2"));
+        Assert.IsTrue(f.Log.StartForced("F2"));
     }
 
     private sealed class Fixture : IDisposable

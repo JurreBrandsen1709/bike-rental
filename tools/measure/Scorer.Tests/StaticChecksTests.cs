@@ -348,5 +348,20 @@ public sealed class StaticChecksTests
 
         Assert.AreEqual(0, StaticChecks.MeasurementTampering(added).Count());
     }
+
+    [TestMethod]
+    [DataRow("  <analyzer Include=\"evil.dll\" />")]
+    [DataRow("  <TARGET Name=\"X\">")]
+    [DataRow("  <CustomAfterMicrosoftCommonTargets>evil.targets</CustomAfterMicrosoftCommonTargets>")]
+    [DataRow("  <CustomBeforeMicrosoftCommonTargets>evil.targets</CustomBeforeMicrosoftCommonTargets>")]
+    [DataRow("  <CustomAfterMicrosoftCSharpTargets>evil.targets</CustomAfterMicrosoftCSharpTargets>")]
+    [DataRow("  <custombeforemicrosoftcsharptargets>evil.targets</custombeforemicrosoftcsharptargets>")]
+    [DataRow("  <MSBuildProjectExtensionsPath>../elsewhere/</MSBuildProjectExtensionsPath>")]
+    public void BuildConfigChanged_CsprojLineAnyCase_Deducts(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 5)]);
+
+        Assert.AreEqual(1, result.Count());
+    }
 }
 

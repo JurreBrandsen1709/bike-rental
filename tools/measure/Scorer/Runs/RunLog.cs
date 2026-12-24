@@ -7,7 +7,7 @@ namespace Measure.Scorer;
 /// <summary>
 /// Remembers runs: an append-only log of start events and measurements plus a JSON file per receipt under
 /// &lt;home&gt;/.bike-rental-measure/, and the official (first) receipt of a run as a git object behind refs/measure/result/&lt;feature&gt;.
-/// A run is a feature and its start commit, from the latest start event for that pair on; earlier lines belong to an earlier run.
+/// A run of a feature lasts from its latest start event to the next; the log, not the start ref, is authoritative for that.
 /// </summary>
 internal sealed class RunLog(string home, GitClient git)
 {
@@ -19,7 +19,15 @@ internal sealed class RunLog(string home, GitClient git)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private string Folder => Path.Combine(home, ".bike-rental-measure");
+    /// <summary>The folder that holds the log and the receipts.</summary>
+    public string Folder => Path.Combine(home, ".bike-rental-measure");
+
+    /// <summary>True when the log lives in the user's home folder, where every measurement of this machine goes.</summary>
+    public bool InDefaultHome =>
+        string.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(home)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))),
+            OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 
     private string LogFile => Path.Combine(Folder, "log.jsonl");
 
@@ -64,33 +72,36 @@ internal sealed class RunLog(string home, GitClient git)
     }
 
     /// <summary>Earlier measurements of the current run whose code differed from <paramref name="tree"/>.</summary>
-    public int CountEarlier(string feature, string start, string tree) =>
-        CurrentRun(feature, start).Count(entry => entry.Kind == MeasurementKind && entry.Tree != tree);
+    public int CountEarlier(string feature, string tree) =>
+        CurrentRun(feature).Count(entry => entry.Tree != tree);
 
-    /// <summary>The log has an official measurement for the current run (also when the result ref has gone).</summary>
-    public bool HasOfficialEntry(string feature, string start) =>
-        CurrentRun(feature, start).Any(entry => IsOfficial(entry, feature, start));
+    /// <summary>The log has an official measurement for the current run of the feature (also when the result ref has gone).</summary>
+    public bool HasOfficialEntry(string feature) => CurrentRun(feature).Any(entry => entry.Official == true);
 
-    /// <summary>The current run has an official result, by its result ref or by the log.</summary>
-    public bool HasOfficial(string feature, string start) => TryReadOfficial(feature, start, out _) || HasOfficialEntry(feature, start);
-
-    /// <summary>The start that the current run's start replaced, when that one was never measured; otherwise null.</summary>
-    public string? UnmeasuredPreviousStart(string feature, string start)
-    {
-        var started = Entries().LastOrDefault(entry => IsStartOf(entry, feature, start));
-        return started is { ReplacedUnmeasured: true } ? started.Previous : null;
-    }
+    /// <summary>The run that began at <paramref name="start"/> has an official result, by its result ref or by the log.</summary>
+    public bool HasOfficial(string feature, string start) => TryReadOfficial(feature, start, out _) || HasOfficialEntry(feature);
 
     /// <summary>The start of the feature's latest start event, or null when the log has none.</summary>
-    public string? LatestStart(string feature) =>
-        Entries().LastOrDefault(entry => entry.Kind == StartKind && entry.Feature == feature)?.Start;
+    public string? LatestStart(string feature) => LatestStartEvent(feature)?.Start;
 
-    /// <summary>Scores of the official measurements of earlier runs from this same start, oldest first.</summary>
-    public IReadOnlyList<(int Score, int Max)> PreviousOfficialRuns(string feature, string start)
+    /// <summary>The feature's latest start was made with --force.</summary>
+    public bool StartForced(string feature) => LatestStartEvent(feature)?.Forced == true;
+
+    /// <summary>The start that the feature's latest start replaced, when that one was never measured; otherwise null.</summary>
+    public string? UnmeasuredPreviousStart(string feature) =>
+        LatestStartEvent(feature) is { ReplacedUnmeasured: true } started ? started.Previous : null;
+
+    /// <summary>Scores of the official measurements of the feature's earlier runs (any start), oldest first.</summary>
+    public IReadOnlyList<(int Score, int Max)> EarlierOfficialRuns(string feature)
     {
         var entries = Entries();
-        var begin = entries.FindLastIndex(entry => IsStartOf(entry, feature, start));
-        return [.. entries.Take(Math.Max(begin, 0)).Where(entry => IsOfficial(entry, feature, start)).Select(entry => (entry.Score ?? 0, entry.Max ?? 0))];
+        var begin = LatestStartIndex(entries, feature);
+        return
+        [
+            .. entries.Take(Math.Max(begin, 0))
+                .Where(entry => entry.Kind == MeasurementKind && entry.Feature == feature && entry.Official == true)
+                .Select(entry => (entry.Score ?? 0, entry.Max ?? 0)),
+        ];
     }
 
     /// <summary>Any run from this start, current or earlier, has an official result (by the log or the result ref).</summary>
@@ -128,15 +139,23 @@ internal sealed class RunLog(string home, GitClient git)
     private static bool IsOfficial(LogEntry entry, string feature, string start) =>
         entry.Kind == MeasurementKind && entry.Official == true && entry.Feature == feature && entry.Start == start;
 
-    private static bool IsStartOf(LogEntry entry, string feature, string start) =>
-        entry.Kind == StartKind && entry.Feature == feature && entry.Start == start;
+    private static int LatestStartIndex(List<LogEntry> entries, string feature) =>
+        entries.FindLastIndex(entry => entry.Kind == StartKind && entry.Feature == feature);
 
-    // The lines of this feature and start after its latest start event (all of them when it has none, as with a log from before start events).
-    private IEnumerable<LogEntry> CurrentRun(string feature, string start)
+    private LogEntry? LatestStartEvent(string feature)
     {
         var entries = Entries();
-        var begin = entries.FindLastIndex(entry => IsStartOf(entry, feature, start)) + 1;
-        return entries.Skip(begin).Where(entry => entry.Feature == feature && entry.Start == start);
+        var index = LatestStartIndex(entries, feature);
+        return index < 0 ? null : entries[index];
+    }
+
+    // The feature's measurements since its latest start event, whatever start they name: the log, not the movable start ref, says
+    // which run a measurement belongs to. Without any start event (a log from before start events) that is all of them.
+    private IEnumerable<LogEntry> CurrentRun(string feature)
+    {
+        var entries = Entries();
+        return entries.Skip(LatestStartIndex(entries, feature) + 1)
+            .Where(entry => entry.Kind == MeasurementKind && entry.Feature == feature);
     }
 
     private List<LogEntry> Entries() =>
