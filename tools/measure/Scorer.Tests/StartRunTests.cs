@@ -155,6 +155,26 @@ public sealed class StartRunTests
         Assert.IsTrue(f.Log.StartForced("F2"));
     }
 
+    [TestMethod]
+    [DataRow("f2")]
+    [DataRow("F9")]
+    public void Run_FeatureNotInScorerCatalog_RefusesWithoutRecording(string feature)
+    {
+        using var f = new Fixture();
+        using var scorer = new TempRepo();
+        var scorerDir = scorer.Path;
+        File.WriteAllText(Path.Combine(scorerDir, "features.json"), """{ "features": [ { "id": "F2", "acceptanceCriteria": [], "allowedPaths": [] } ] }""");
+
+        var ex = Assert.ThrowsExactly<ScorerException>(() => f.Start(new StartCommand(feature, f.Repo.Path, null, ScorerDir: scorerDir)));
+
+        Assert.AreEqual($"Unknown feature '{feature}' in the scorer's features.json.", ex.Message);
+        Assert.IsNull(f.Git.ReadStart(feature));
+        Assert.IsNull(f.Log.LatestStart(feature));
+        Assert.AreEqual(string.Empty, f.Output.ToString());
+        f.Start(new StartCommand("F2", f.Repo.Path, null, ScorerDir: scorerDir));
+        Assert.AreEqual(f.First, f.Git.ReadStart("F2"), "a feature of the catalog starts");
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _home = Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));

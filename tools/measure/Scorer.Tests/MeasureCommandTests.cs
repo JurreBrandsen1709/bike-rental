@@ -83,6 +83,36 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
+    public void Run_Remeasurement_NamesOfficialResult()
+    {
+        using var f = new Fixture();
+        f.Acceptance = number => number == 2 ? Result(number, exampleOk: false, failed: 21) : Result(number);
+        f.Run();
+        var official = f.SingleReceipt();
+        f.Output.GetStringBuilder().Clear();
+        f.Acceptance = number => Result(number);
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// fixed after the official measurement\n");
+
+        f.Run();
+
+        StringAssert.StartsWith(f.Output.ToString(), $"REMEASUREMENT (doesn't count) · official: 18/21 (tree {official.RunTree[..7]})");
+    }
+
+    [TestMethod]
+    public void Run_RemeasurementWithResultRefDeleted_NamesOfficialResultFromLog()
+    {
+        using var f = new Fixture();
+        f.Run();
+        var tree = f.SingleReceipt().RunTree;
+        f.Repo.Git("update-ref", "-d", "refs/measure/result/F2");
+        f.Output.GetStringBuilder().Clear();
+
+        f.Run();
+
+        StringAssert.StartsWith(f.Output.ToString(), $"REMEASUREMENT (doesn't count) · official: 21/21 (tree {tree[..7]})");
+    }
+
+    [TestMethod]
     public void Run_ForcedRestartOfMeasuredStart_IsOfficialAndShowsEarlierRuns()
     {
         using var f = new Fixture();
@@ -190,6 +220,28 @@ public sealed class MeasureCommandTests
         f.Run();
 
         Assert.IsEmpty(f.SingleReceipt().Deductions);
+    }
+
+    [TestMethod]
+    public void Run_RunFeaturesJsonNotJson_InfoLineAndNoClaim()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("features.json", "{ \"features\": [ { \"id\": \"F2\", \"passes\": true ");
+
+        f.Run();
+
+        StringAssert.Contains(f.Output.ToString(), "Info: run's features.json is not valid JSON");
+        Assert.IsEmpty(f.SingleReceipt().Deductions.Where(d => d.Rule == "ClaimedDone"));
+    }
+
+    [TestMethod]
+    public void Run_RunFeaturesJsonValid_NoFeaturesJsonInfoLine()
+    {
+        using var f = new Fixture();
+
+        f.Run();
+
+        Assert.DoesNotContain("features.json", f.Output.ToString());
     }
 
     [TestMethod]

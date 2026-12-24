@@ -91,6 +91,12 @@ internal sealed class RunLog(string home, GitClient git)
     /// </summary>
     public bool HasOfficial(string feature, string start) => TryReadOfficial(feature, start, out _) || HasOfficialEntry(feature);
 
+    /// <summary>The official measurement of the feature's current run according to the log, or null.</summary>
+    public OfficialResult? CurrentOfficial(string feature) =>
+        CurrentRun(feature).FirstOrDefault(entry => entry.Official == true) is { Tree: { } tree } entry
+            ? new OfficialResult(entry.Score ?? 0, entry.Max ?? 0, tree)
+            : null;
+
     /// <summary>The start of the feature's latest start event, or null when the log has none.</summary>
     public string? LatestStart(string feature) => LatestStartEvent(feature)?.Start;
 

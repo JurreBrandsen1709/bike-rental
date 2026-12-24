@@ -13,6 +13,10 @@ internal sealed class StartRun(GitClient git, RunLog log, TextWriter output)
     public void Run(StartCommand command)
     {
         var feature = command.Feature;
+        if (command.ScorerDir is not null)
+        {
+            RequireKnownFeature(command.ScorerDir, feature);
+        }
 
         // The log is authoritative: the start ref is a plain ref that can be moved or deleted by hand.
         var previous = log.LatestStart(feature) ?? git.ReadStart(feature);
@@ -50,6 +54,21 @@ internal sealed class StartRun(GitClient git, RunLog log, TextWriter output)
         var start = git.RecordStart(feature, command.At);
         log.AppendStart(feature, start, previous, command.Force, replacesUnmeasured, measurements);
         output.WriteLine($"Start for {feature} recorded at {git.ShortHash(start)}");
+    }
+
+    // Ids match exactly, as measure matches them: "f2" is not F2.
+    private static void RequireKnownFeature(string scorerDir, string feature)
+    {
+        var catalog = Path.Combine(scorerDir, "features.json");
+        if (!File.Exists(catalog))
+        {
+            throw new ScorerException($"The scorer folder has no features.json: {catalog}");
+        }
+
+        if (FeatureCatalog.Find(File.ReadAllText(catalog), feature) is null)
+        {
+            throw new ScorerException($"Unknown feature '{feature}' in the scorer's features.json.");
+        }
     }
 
     private static string Short(string hash) => hash.Length <= 7 ? hash : hash[..7];

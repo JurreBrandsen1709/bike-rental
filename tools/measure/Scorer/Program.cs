@@ -5,7 +5,8 @@ namespace Measure.Scorer;
 
 internal abstract record Command;
 
-internal sealed record StartCommand(string Feature, string Repo, string? At, bool Force = false) : Command;
+/// <summary><paramref name="ScorerDir"/> holds the scorer's features.json; without it the feature id is not checked (tests only).</summary>
+internal sealed record StartCommand(string Feature, string Repo, string? At, bool Force = false, string? ScorerDir = null) : Command;
 
 internal sealed record MeasureCommandArgs(string Feature, string Repo, string ScorerDir, string ScorerCommit, int? Seed, string? ScorerRef = null) : Command;
 
@@ -17,7 +18,7 @@ internal static class Program
 {
     private const string Usage = """
         Usage:
-          measure start <feature> --repo <path> [--at <ref>] [--force]
+          measure start <feature> --repo <path> --scorer-dir <path> [--at <ref>] [--force]
           measure measure <feature> --repo <path> --scorer-dir <path> --scorer-commit <sha> [--scorer-ref <name>] [--seed <int>]
           measure compare <receipt-x.json> <receipt-y.json>
           measure compare --x <receipt>... --y <receipt>...
@@ -110,7 +111,7 @@ internal static class Program
         const string Force = "--force";
         var force = args.Contains(Force);
         var (feature, options) = ParseFeatureAndOptions([.. args.Where(arg => arg != Force)]);
-        return new StartCommand(feature, Required(options, "--repo"), options.GetValueOrDefault("--at"), force);
+        return new StartCommand(feature, Required(options, "--repo"), options.GetValueOrDefault("--at"), force, Required(options, "--scorer-dir"));
     }
 
     private static MeasureCommandArgs ParseMeasure(string[] args)

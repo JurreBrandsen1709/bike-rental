@@ -29,7 +29,7 @@ commit="$(git -C "$root" rev-parse --short "$ref")"
 
 # start and compare go to the scorer as they are; anything else is a feature id and means "measure".
 case "${1:-}" in
-  start) cmd=start; shift; extra=(--repo "$root") ;;
+  start) cmd=start; shift; extra=(--repo "$root" --scorer-dir "$tmp") ;;
   compare) cmd=compare; shift; extra=() ;;
   *) cmd=measure; extra=(--repo "$root" --scorer-dir "$tmp" --scorer-commit "$commit" --scorer-ref "$ref") ;;
 esac

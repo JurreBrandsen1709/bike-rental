@@ -24,9 +24,9 @@ public sealed class ProgramArgsTests
     [TestMethod]
     public void ParseArgs_StartWithAt_ReturnsStartCommandWithAt()
     {
-        var command = Program.ParseArgs(["start", "F2", "--repo", "/r", "--at", "start/F2"]);
+        var command = Program.ParseArgs(["start", "F2", "--repo", "/r", "--at", "start/F2", "--scorer-dir", "/s"]);
 
-        Assert.AreEqual(new StartCommand("F2", "/r", "start/F2"), command);
+        Assert.AreEqual(new StartCommand("F2", "/r", "start/F2", ScorerDir: "/s"), command);
     }
 
     [TestMethod]
@@ -60,6 +60,12 @@ public sealed class ProgramArgsTests
     }
 
     [TestMethod]
+    public void ParseArgs_StartWithoutScorerDir_ThrowsUsageException()
+    {
+        Assert.ThrowsExactly<UsageException>(() => Program.ParseArgs(["start", "F2", "--repo", "/r"]));
+    }
+
+    [TestMethod]
     public void ParseArgs_NegativeSeedUnderCultureWithOtherMinusSign_ParsesInvariant()
     {
         var culture = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
@@ -88,15 +94,15 @@ public sealed class ProgramArgsTests
     [TestMethod]
     public void ParseArgs_StartWithForce_SetsForce()
     {
-        var command = Program.ParseArgs(["start", "F2", "--force", "--repo", "/r", "--at", "main"]);
+        var command = Program.ParseArgs(["start", "F2", "--force", "--repo", "/r", "--at", "main", "--scorer-dir", "/s"]);
 
-        Assert.AreEqual(new StartCommand("F2", "/r", "main", Force: true), command);
+        Assert.AreEqual(new StartCommand("F2", "/r", "main", Force: true, ScorerDir: "/s"), command);
     }
 
     [TestMethod]
     public void ParseArgs_StartWithoutForce_ForceIsFalse()
     {
-        var command = Assert.IsInstanceOfType<StartCommand>(Program.ParseArgs(["start", "F2", "--repo", "/r"]));
+        var command = Assert.IsInstanceOfType<StartCommand>(Program.ParseArgs(["start", "F2", "--repo", "/r", "--scorer-dir", "/s"]));
 
         Assert.IsFalse(command.Force);
     }

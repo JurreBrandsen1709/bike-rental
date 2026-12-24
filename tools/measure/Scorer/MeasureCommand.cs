@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Measure.Scorer;
@@ -120,7 +121,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
     private Receipt WithStatus(Receipt receipt, bool explicitSeed)
     {
         var (feature, start) = (receipt.Feature, receipt.StartCommit);
-        var hasResultRef = log.TryReadOfficial(feature, start, out _);
+        var hasResultRef = log.TryReadOfficial(feature, start, out var stored);
         var loggedOfficial = log.HasOfficialEntry(feature);
         var notes = new List<string>();
         if (log.StartForced(feature))
@@ -157,11 +158,15 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             notes.Add($"scorer from {scorerRef}, not {DefaultScorerRef}");
         }
 
+        var official = !explicitSeed && !hasResultRef && !loggedOfficial;
         return receipt with
         {
-            Official = !explicitSeed && !hasResultRef && !loggedOfficial,
+            Official = official,
             ExplicitSeed = explicitSeed,
-            Notes = notes,
+            Notes = [.. receipt.Notes ?? [], .. notes],
+            OfficialResult = official ? null
+                : stored is not null ? new OfficialResult(stored.Score, stored.CorrectnessMax, stored.RunTree)
+                : log.CurrentOfficial(feature),
         };
     }
 
@@ -206,7 +211,8 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
 
         deductions.AddRange(StaticDeductions(feature, start, receipt.RunTree, receipt.LinesAdded + receipt.LinesRemoved));
         deductions.AddRange(foreignTypes);
-        var claimed = ScoreCalculator.ClaimedDone(ClaimsDone(receipt.RunTree, feature.Id), lines.Sum(l => l.Points), receipt.CorrectnessMax);
+        var (claims, claimProblem) = ClaimsDone(receipt.RunTree, feature.Id);
+        var claimed = ScoreCalculator.ClaimedDone(claims, lines.Sum(l => l.Points), receipt.CorrectnessMax);
         if (claimed is not null)
         {
             deductions.Add(claimed);
@@ -222,6 +228,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             Deductions = applied,
             Correctness = correctness,
             Score = score,
+            Notes = claimProblem is null ? receipt.Notes : [.. receipt.Notes ?? [], claimProblem],
         };
     }
 
@@ -243,16 +250,32 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         ];
     }
 
-    // The run's own features.json (not the scorer's) says whether the agent claimed the feature done. Missing or broken means no claim.
-    private bool ClaimsDone(string tree, string featureId)
+    // The run's own features.json (not the scorer's) says whether the agent claimed the feature done. Missing or broken means no claim;
+    // a broken one gets an Info line, since the agent was meant to keep it up to date.
+    private (bool Claimed, string? Problem) ClaimsDone(string tree, string featureId)
     {
+        if (git.ListFiles(tree, "features.json").Count == 0)
+        {
+            return (false, null);
+        }
+
+        var json = git.Show(tree, "features.json");
         try
         {
-            return FeatureCatalog.Find(git.Show(tree, "features.json"), featureId)?.Passes == true;
+            using var document = JsonDocument.Parse(json);
         }
-        catch (ScorerException)
+        catch (JsonException)
         {
-            return false;
+            return (false, "run's features.json is not valid JSON");
+        }
+
+        try
+        {
+            return (FeatureCatalog.Find(json, featureId)?.Passes == true, null);
+        }
+        catch (ScorerException ex)
+        {
+            return (false, "run's features.json can't be read: " + ex.Message);
         }
     }
 

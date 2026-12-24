@@ -75,6 +75,16 @@ else
   fail "no receipt file in the output: $out"
 fi
 
+# 3b. start only takes feature ids from the scorer's features.json, matched exactly.
+for id in f2 F9; do
+  got="$(bash "$here/measure.sh" start "$id" --force 2>&1)"; code=$?
+  if [ $code -eq 2 ] && [ "$got" = "Unknown feature '$id' in the scorer's features.json." ]; then
+    echo "PASS: start $id exits 2 with a message"
+  else
+    fail "start $id: exit $code, output: $got"
+  fi
+done
+
 # 4. An unknown scorer ref stops with exit 2 and says what to do.
 got="$(MEASURE_SCORER_REF=does-not-exist bash "$here/measure.sh" F2 2>&1)"; code=$?
 want="Scorer ref 'does-not-exist' not found. Fetch it (git fetch origin) or set MEASURE_SCORER_REF."
