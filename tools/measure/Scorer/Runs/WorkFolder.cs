@@ -24,6 +24,9 @@ internal static class WorkFolder
 
     private static readonly string[] SkippedScorerFolders = ["bin", "obj", "TestResults"];
 
+    // The folders whose code the run wrote and the steps execute.
+    private static readonly string[] RunFolders = ["src", "tests"];
+
     /// <summary>
     /// Removes every build configuration file and every bin/ and obj/ folder outside tools/measure (at any depth, without following
     /// symbolic links), puts in the scorer's root files and replaces tools/measure with the scorer's copy.
@@ -65,6 +68,38 @@ internal static class WorkFolder
         {
             throw Modified(ex);
         }
+    }
+
+    /// <summary>
+    /// Puts src/ and tests/ back as they are in the run's snapshot <paramref name="tree"/> (whatever the run's code wrote there while a
+    /// step executed it is gone), then <see cref="Prepare"/>s the folder. Called before every step after the first build, so code that
+    /// runs in one step cannot change what the next step scores.
+    /// </summary>
+    public static void Restore(GitClient git, string tree, string scorerDir, string work)
+    {
+        try
+        {
+            foreach (var folder in RunFolders)
+            {
+                var path = Path.Combine(work, folder);
+                if (Directory.Exists(path))
+                {
+                    DeleteFolder(path);
+                }
+            }
+
+            var present = RunFolders.Where(folder => git.ListFiles(tree, folder).Count > 0).ToArray();
+            if (present.Length > 0)
+            {
+                git.Materialize(tree, work, present);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Modified(ex);
+        }
+
+        Prepare(scorerDir, work);
     }
 
     /// <summary>The error for a work folder that the run's code left in a state the scorer cannot change (locked or read-only files).</summary>

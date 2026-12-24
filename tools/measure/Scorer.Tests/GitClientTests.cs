@@ -152,6 +152,23 @@ public sealed class GitClientTests
     }
 
     [TestMethod]
+    public void Materialize_WithPaths_WritesOnlyThoseFoldersOfTree()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/a.txt", "one");
+        repo.Write("tests/t.txt", "test");
+        repo.Write("b.txt", "two");
+        repo.Commit("first");
+        var target = Path.Combine(repo.Path, "out dir");
+
+        ClientFor(repo).Materialize("HEAD", target, "src", "tests");
+
+        Assert.AreEqual("one", File.ReadAllText(Path.Combine(target, "src", "a.txt")));
+        Assert.AreEqual("test", File.ReadAllText(Path.Combine(target, "tests", "t.txt")));
+        Assert.IsFalse(File.Exists(Path.Combine(target, "b.txt")));
+    }
+
+    [TestMethod]
     public void ChangedFiles_DeletedFile_ReportsStatusD()
     {
         using var repo = new TempRepo();

@@ -28,8 +28,12 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 
     // Warnings are counted, so they must not turn into errors. --no-incremental makes every run report all warnings.
     private static readonly string[] BuildArgs = ["build", Solution, "--no-incremental", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. NoBuildServers];
-    private static readonly string[] TestArgs =
+    private static readonly string[] RegressionTestArgs =
         ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs, .. NoBuildServers];
+
+    // The run's own tests run last, in a work folder that was reset to the snapshot, so they build first.
+    private static readonly string[] OwnTestArgs =
+        ["test", Solution, "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs, .. NoBuildServers];
 
     private static readonly JsonSerializerOptions ResultOptions = new(JsonSerializerDefaults.Web);
 
@@ -52,16 +56,19 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         return new BuildResult(result.ExitCode == 0, OutputParsers.Warnings(result.StdOut) ?? 0, errors);
     }
 
-    internal TestSummary? Test(string workDir) => RunTests(workDir).Summary;
+    /// <summary>Builds the solution and runs the run's own tests (information only).</summary>
+    internal TestSummary? Test(string workDir) => RunTests(workDir, OwnTestArgs).Summary;
 
     /// <summary>
     /// Makes the tests/ folder of <paramref name="workDir"/> exactly the base tests of the start commit: files the run added, renamed
-    /// or moved are removed, and every base file is written back as committed (also the ones the run deleted or weakened).
+    /// or moved are removed, and every base file is written back as committed (also the ones the run deleted or weakened). The solution
+    /// file is the start's too, so a test project the run added or a base project it took out of the solution changes nothing.
     /// Then builds and tests.
     /// </summary>
     internal RegressionResult Regression(string workDir, GitClient git, string start)
     {
         var baseFiles = git.ListFiles(start, BaseTestsFolder);
+        var startSolution = git.ListFiles(start, Solution).Count > 0 ? git.Show(start, Solution) : null;
         try
         {
             RemoveFilesNotIn(Path.Combine(workDir, BaseTestsFolder), workDir, baseFiles);
@@ -70,6 +77,11 @@ internal sealed class DotnetSteps(IProcessRunner runner)
                 var target = Path.Combine(workDir, path);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 File.WriteAllText(target, git.Show(start, path));
+            }
+
+            if (startSolution is not null)
+            {
+                File.WriteAllText(Path.Combine(workDir, Solution), startSolution);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -83,7 +95,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             return new RegressionResult(false, false, build.Errors, []);
         }
 
-        var run = RunTests(workDir);
+        var run = RunTests(workDir, RegressionTestArgs);
         return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? []);
     }
 
@@ -159,9 +171,9 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         }
     }
 
-    private TestRun RunTests(string workDir)
+    private TestRun RunTests(string workDir, string[] args)
     {
-        var result = runner.Run("dotnet", TestArgs, workDir, EnglishOutput);
+        var result = runner.Run("dotnet", args, workDir, EnglishOutput);
         return new TestRun(result.ExitCode, OutputParsers.TestSummary(result.StdOut));
     }
 

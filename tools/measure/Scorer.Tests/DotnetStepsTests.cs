@@ -61,7 +61,7 @@ public sealed class DotnetStepsTests
     }
 
     [TestMethod]
-    public void Test_OneFailingTest_RunsDotnetTestWithoutBuildAndReturnsSummary()
+    public void Test_OneFailingTest_BuildsAndRunsDotnetTestAndReturnsSummary()
     {
         var runner = new FakeProcessRunner(Failed(SampleLogs.TestOneFailed));
 
@@ -71,7 +71,7 @@ public sealed class DotnetStepsTests
         Assert.AreEqual(1, summary.Failed);
         var call = runner.Calls.Single();
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet test BikeRental.sln --no-build -tl:off -nologo --logger console;verbosity=normal --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
+        Assert.AreEqual("dotnet test BikeRental.sln -p:TreatWarningsAsErrors=false -tl:off -nologo --logger console;verbosity=normal --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
         var logger = call.Args.ToList().IndexOf("--logger");
         Assert.AreEqual("console;verbosity=normal", call.Args[logger + 1], "the logger and its value are separate arguments");
     }
@@ -116,6 +116,47 @@ public sealed class DotnetStepsTests
         Assert.IsTrue(result.Compiles);
         Assert.IsTrue(result.Completed);
         Assert.AreEqual(0, result.FailedTests.Count);
+    }
+
+    [TestMethod]
+    public void Regression_RunChangedSolution_BuildsWithStartSolution()
+    {
+        using var repo = new TempRepo();
+        repo.Write("BikeRental.sln", "start solution\n");
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        work.Write("BikeRental.sln", "run's solution with tests/New/New.csproj\n");
+        string? solutionDuringBuild = null;
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                solutionDuringBuild = File.ReadAllText(Path.Combine(work.Path, "BikeRental.sln"));
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.AreEqual("start solution\n", solutionDuringBuild);
+    }
+
+    [TestMethod]
+    public void Regression_RunDeletedSolution_RestoresStartSolution()
+    {
+        using var repo = new TempRepo();
+        repo.Write("BikeRental.sln", "start solution\n");
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call => Ok(IsBuild(call) ? SampleLogs.BuildClean : SampleLogs.TestAllPassed));
+
+        new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.AreEqual("start solution\n", File.ReadAllText(Path.Combine(work.Path, "BikeRental.sln")));
     }
 
     [TestMethod]

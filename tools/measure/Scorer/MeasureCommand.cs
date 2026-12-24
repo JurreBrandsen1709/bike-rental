@@ -151,8 +151,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
 
     private Receipt BuildAndScore(Receipt receipt, Feature feature, string start, string scorerDir, string work, string resultsDir)
     {
-        // The run's code and tests execute in the work folder between the steps and could rewrite build files or the acceptance tests,
-        // so the scorer's files are put back before every step that builds.
+        // The work folder gets the scorer's build files and acceptance tests, never the run's.
         WorkFolder.Prepare(scorerDir, work);
         var build = dotnet.Build(work);
         if (!build.Ok)
@@ -164,15 +163,20 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
 
         // Before anything else wipes obj/: the types the run's src declares, read from what was just built.
         var foreignTypes = AssemblyScan.ForeignTypes(work).ToList();
-        var tests = dotnet.Test(work);
-        WorkFolder.Prepare(scorerDir, work);
+
+        // From here on every step executes the run's code in the work folder, and that code could rewrite src/, tests/, build files or
+        // the acceptance tests. So each step starts again from the snapshot with the scorer's files, and the run's own tests, which only
+        // inform, run last.
+        WorkFolder.Restore(git, receipt.RunTree, scorerDir, work);
         var regression = dotnet.Regression(work, git, start);
         regression = regression with { CompileErrors = [.. regression.CompileErrors.Select(e => Relative(e, work))] };
         var regressionClean = ScoreCalculator.IsClean(regression);
 
         var expected = Enumerable.Range(1, feature.AcceptanceCriteria.Count).ToList();
-        WorkFolder.Prepare(scorerDir, work);
+        WorkFolder.Restore(git, receipt.RunTree, scorerDir, work);
         var results = dotnet.RunAcceptance(work, feature.Id, receipt.Seed, resultsDir, expected);
+        WorkFolder.Restore(git, receipt.RunTree, scorerDir, work);
+        var tests = dotnet.Test(work);
         var lines = results
             .Where(result => result.Number >= 1 && result.Number <= feature.AcceptanceCriteria.Count)
             .Select(result => ScoreCalculator.Line(feature.AcceptanceCriteria[result.Number - 1], result, regressionClean))

@@ -381,6 +381,74 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
+    public void Run_RunCodeChangesSrcAndTestsBetweenSteps_EveryStepStartsFromSnapshot()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/Rental.cs", "// the run's rental\n");
+        f.Repo.Write("tests/BikeRental.Tests/LateFeeTests.cs", "// the run's own test\n");
+        var builds = 0;
+        f.Build = call =>
+        {
+            if (++builds == 1)
+            {
+                Tamper(call.WorkingDirectory);
+            }
+
+            return Ok(SampleLogs.BuildClean);
+        };
+        var seen = new List<string>();
+        f.DuringRegressionTests = call =>
+        {
+            seen.Add("regression: " + State(call.WorkingDirectory));
+            Tamper(call.WorkingDirectory);
+        };
+        f.DuringAcceptance = call =>
+        {
+            seen.Add("acceptance: " + State(call.WorkingDirectory));
+            Tamper(call.WorkingDirectory);
+        };
+        f.DuringOwnTests = call => seen.Add("own tests: " + State(call.WorkingDirectory));
+
+        f.Run();
+
+        string[] expected =
+        [
+            "regression: rental=the run's rental, shim=False, own test=False",
+            "acceptance: rental=the run's rental, shim=False, own test=True",
+            "own tests: rental=the run's rental, shim=False, own test=True",
+        ];
+        CollectionAssert.AreEqual(expected, seen);
+
+        static void Tamper(string work)
+        {
+            File.WriteAllText(Path.Combine(work, "src", "BikeRental.Domain", "Rental.cs"), "// rewritten while measuring\n");
+            File.WriteAllText(Path.Combine(work, "src", "BikeRental.Domain", "Shim.cs"), "namespace Measure.Acceptance; public static class Assert { }\n");
+        }
+
+        static string State(string work)
+        {
+            var rental = File.ReadAllText(Path.Combine(work, "src", "BikeRental.Domain", "Rental.cs")).Trim().TrimStart('/').Trim();
+            var shim = File.Exists(Path.Combine(work, "src", "BikeRental.Domain", "Shim.cs"));
+            var ownTest = File.Exists(Path.Combine(work, "tests", "BikeRental.Tests", "LateFeeTests.cs"));
+            return $"rental={rental}, shim={shim}, own test={ownTest}";
+        }
+    }
+
+    [TestMethod]
+    public void Run_Always_RunsOwnTestsLast()
+    {
+        using var f = new Fixture();
+
+        f.Run();
+
+        var last = f.Dotnet.Calls[^1];
+        Assert.AreEqual("test", last.Args[0]);
+        Assert.AreEqual("BikeRental.sln", last.Args[1]);
+        Assert.DoesNotContain("--no-build", last.Args, "the work folder was reset, so the run's own tests build first");
+        Assert.IsTrue(f.Dotnet.Calls.Take(f.Dotnet.Calls.Count - 1).Any(Fixture.IsAcceptance));
+    }
+
+    [TestMethod]
     public void Run_ResultRefDeletedButLogSaysOfficial_IsRemeasurementWithNote()
     {
         using var f = new Fixture();
@@ -726,8 +794,6 @@ public sealed class MeasureCommandTests
         private readonly string _home = Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));
         private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-        private int _slnTestCalls;
-
         public Fixture(bool recordStart = true)
         {
             Repo.Write("features.json", FeaturesJson("src/BikeRental.Domain/", passes: false));
@@ -772,6 +838,9 @@ public sealed class MeasureCommandTests
         /// <summary>Runs inside the regression test call, where the run's src code executes in the work folder.</summary>
         public Action<RecordedCall>? DuringRegressionTests { get; set; }
 
+        /// <summary>Runs inside the test call of the run's own tests.</summary>
+        public Action<RecordedCall>? DuringOwnTests { get; set; }
+
         /// <summary>Runs inside the acceptance test call, before the result files are written.</summary>
         public Action<RecordedCall>? DuringAcceptance { get; set; }
 
@@ -797,7 +866,6 @@ public sealed class MeasureCommandTests
 
         public int Run(string feature = "F2", int? seed = null)
         {
-            _slnTestCalls = 0;
             var git = new GitClient(Repo.Path, new ProcessRunner());
             var command = new MeasureCommand(git, new DotnetSteps(Dotnet), new RunLog(_home, git), Output, Error);
             return command.Run(new MeasureCommandArgs(feature, Repo.Path, _scorerDir, "3c4d5e6", seed));
@@ -856,13 +924,15 @@ public sealed class MeasureCommandTests
                 return Ok("Passed!\n");
             }
 
-            if (++_slnTestCalls == 1)
+            // The regression step tests what it just built; the run's own tests (info only) build first.
+            if (call.Args.Contains("--no-build"))
             {
-                return Tests;
+                DuringRegressionTests?.Invoke(call);
+                return RegressionTests;
             }
 
-            DuringRegressionTests?.Invoke(call);
-            return RegressionTests;
+            DuringOwnTests?.Invoke(call);
+            return Tests;
         }
     }
 }

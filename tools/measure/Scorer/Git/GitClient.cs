@@ -92,15 +92,18 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
         }
     }
 
-    /// <summary>Writes the files of <paramref name="treeish"/> into <paramref name="targetDir"/> (created when missing).</summary>
-    internal void Materialize(string treeish, string targetDir)
+    /// <summary>
+    /// Writes the files of <paramref name="treeish"/> into <paramref name="targetDir"/> (created when missing); with
+    /// <paramref name="paths"/>, only the files under those paths, each of which must exist in the tree.
+    /// </summary>
+    internal void Materialize(string treeish, string targetDir, params string[] paths)
     {
         Directory.CreateDirectory(targetDir);
         var archive = Path.Combine(Path.GetTempPath(), "measure-archive-" + Guid.NewGuid().ToString("N") + ".tar");
         try
         {
             // --output keeps the binary tar out of the text-based process runner.
-            Git(["archive", "--format=tar", "--output", archive, treeish]);
+            Git(["archive", "--format=tar", "--output", archive, treeish, .. paths.Length == 0 ? [] : (string[])["--", .. paths]]);
             TarFile.ExtractToDirectory(archive, targetDir, overwriteFiles: true);
         }
         finally
