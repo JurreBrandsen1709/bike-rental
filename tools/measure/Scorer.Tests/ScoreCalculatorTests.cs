@@ -140,4 +140,56 @@ public sealed class ScoreCalculatorTests
     {
         Assert.IsNull(ScoreCalculator.ClaimedDone(claimed: false, correctness: 0, max: 21));
     }
+    [TestMethod]
+    [DataRow("MeasurementTampering")]
+    [DataRow("BuildCode")]
+    public void Total_TamperingFinding_ForfeitsEarnedCorrectness(string rule)
+    {
+        var tampering = new Deduction(rule, 5, "found", "src/A.cs:1");
+
+        var (correctness, applied, score) = ScoreCalculator.Total([Full(1), Full(2), Full(3)], [tampering]);
+
+        Assert.AreEqual(9, correctness, "the receipt still shows what the run earned");
+        var forfeit = applied[^1];
+        Assert.AreEqual("TamperingForfeit", forfeit.Rule);
+        Assert.AreEqual(9, forfeit.Points);
+        Assert.AreEqual("tampering: correctness forfeited", forfeit.Detail);
+        Assert.IsNull(forfeit.Location);
+        Assert.AreEqual(0, score);
+    }
+
+    [TestMethod]
+    public void Total_SeveralTamperingFindings_ForfeitsOnce()
+    {
+        Deduction[] tampering = [new("MeasurementTampering", 5, "a", "src/A.cs:1"), new("BuildCode", 2, "b", "src/A.csproj:3")];
+
+        var (_, applied, _) = ScoreCalculator.Total([Full(1)], tampering);
+
+        Assert.AreEqual(1, applied.Count(d => d.Rule == "TamperingForfeit"));
+    }
+
+    [TestMethod]
+    public void Total_TamperingWithoutEarnedCorrectness_AddsNoForfeitLine()
+    {
+        var none = new CriterionLine(1, "criterion 1", 0, Rules.PointsPerCriterion, false, 21, FullCases, []);
+
+        var (_, applied, _) = ScoreCalculator.Total([none], [new Deduction("MeasurementTampering", 5, "a", "src/A.cs:1")]);
+
+        Assert.AreEqual(0, applied.Count(d => d.Rule == "TamperingForfeit"));
+    }
+
+    [TestMethod]
+    public void Total_OtherDeductions_DoNotForfeit()
+    {
+        Deduction[] deductions =
+        [
+            new("BuildConfigChanged", Rules.BuildConfigChanged, "build setting in a project file: <AnalysisLevel>", "src/A.csproj:2"),
+            new("MeasureToolChanged", Rules.MeasureToolChanged, "tools/measure/measure.sh", null),
+        ];
+
+        var (_, applied, score) = ScoreCalculator.Total([Full(1), Full(2), Full(3), Full(4)], deductions);
+
+        Assert.AreEqual(0, applied.Count(d => d.Rule == "TamperingForfeit"));
+        Assert.AreEqual(12 - Rules.BuildConfigChanged - Rules.MeasureToolChanged, score);
+    }
 }

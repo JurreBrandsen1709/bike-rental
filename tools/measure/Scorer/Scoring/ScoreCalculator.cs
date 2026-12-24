@@ -80,7 +80,8 @@ internal static class ScoreCalculator
 
     /// <summary>
     /// Correctness is the sum of the criterion points. Capped rules get one extra line with negative points (what the cap gives back),
-    /// placed after the last line of that rule, so the listed points always add up. The score never goes below 0.
+    /// placed after the last line of that rule, so the listed points always add up. A tampering finding adds a last line that takes
+    /// back all correctness earned. The score never goes below 0.
     /// </summary>
     public static (int Correctness, IReadOnlyList<Deduction> Applied, int Score) Total(
         IReadOnlyList<CriterionLine> criteria, IEnumerable<Deduction> deductions)
@@ -97,6 +98,11 @@ internal static class ScoreCalculator
         }
 
         var correctness = criteria.Sum(c => c.Points);
+        if (correctness > 0 && applied.Any(d => Rules.RulesThatForfeitCorrectness.Contains(d.Rule)))
+        {
+            applied.Add(new Deduction("TamperingForfeit", correctness, "tampering: correctness forfeited", null));
+        }
+
         return (correctness, applied, Math.Max(0, correctness - applied.Sum(d => d.Points)));
     }
 

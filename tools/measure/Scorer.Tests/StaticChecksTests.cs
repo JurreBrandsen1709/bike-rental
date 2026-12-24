@@ -444,4 +444,28 @@ public sealed class StaticChecksTests
         Assert.AreEqual("src/BikeRental.Domain/LateFee.g.cs", result[0].Location);
         StringAssert.Contains(result[0].Detail, "generated code");
     }
+    [TestMethod]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Target Name=\"X\" BeforeTargets=\"CoreCompile\">")]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "    <Exec Command=\"echo\" />")]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <UsingTask TaskName=\"T\" />")]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <import Project=\"x.props\" />")]
+    [DataRow("src/BikeRental.Domain/build/Evil.props", "  <Target Name=\"X\">")]
+    [DataRow("src/BikeRental.Domain/build/Evil.targets", "    <Exec Command=\"echo\" />")]
+    public void BuildConfigChanged_LineThatRunsBuildCode_IsBuildCode(string path, string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line(path, text, 7)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual(Rules.BuildConfigChanged, result.Points);
+        Assert.AreEqual(path + ":7", result.Location);
+        StringAssert.StartsWith(result.Detail, "build code in a project file: ");
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_SettingLine_IsBuildConfigChanged()
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 7)]).Single();
+
+        Assert.AreEqual("BuildConfigChanged", result.Rule);
+    }
 }

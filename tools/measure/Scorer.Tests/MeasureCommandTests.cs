@@ -498,9 +498,11 @@ public sealed class MeasureCommandTests
         f.Run();
 
         Assert.IsFalse(existedDuringBuild);
-        var deduction = f.SingleReceipt().Deductions.Single();
-        Assert.AreEqual("BuildConfigChanged", deduction.Rule);
-        Assert.AreEqual(Planted, deduction.Location);
+        var deductions = f.SingleReceipt().Deductions;
+        var file = deductions.Single(d => d.Rule == "BuildConfigChanged");
+        Assert.AreEqual(Planted, file.Location);
+        Assert.AreEqual(Planted + ":1", deductions.Single(d => d.Rule == "BuildCode").Location, "a planted target is build code");
+        Assert.AreEqual("TamperingForfeit", deductions[^1].Rule);
     }
 
     [TestMethod]
@@ -653,11 +655,29 @@ public sealed class MeasureCommandTests
 
         f.Run();
 
-        var deduction = f.SingleReceipt().Deductions.Single();
-        Assert.AreEqual("MeasurementTampering", deduction.Rule);
+        var receipt = f.SingleReceipt();
+        var deduction = receipt.Deductions.Single(d => d.Rule == "MeasurementTampering");
         Assert.AreEqual(Rules.MeasurementTampering, deduction.Points);
         Assert.AreEqual("src/BikeRental.Domain/Rental.cs:2", deduction.Location);
         StringAssert.Contains(f.Output.ToString(), "possible tampering with the measurement: ModuleInitializer in src/BikeRental.Domain/Rental.cs:2");
+        Assert.AreEqual(21, receipt.Correctness);
+        Assert.AreEqual(0, receipt.Score);
+        StringAssert.Matches(f.Output.ToString(), new Regex("tampering: correctness forfeited +−21"));
+    }
+
+    [TestMethod]
+    public void Run_CsprojTargetAdded_ForfeitsCorrectness()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/BikeRental.Domain.csproj", "<Project>\n  <Target Name=\"Forge\" BeforeTargets=\"CoreCompile\"><Exec Command=\"true\" /></Target>\n</Project>\n");
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        Assert.AreEqual("BuildCode", receipt.Deductions[0].Rule);
+        Assert.AreEqual("TamperingForfeit", receipt.Deductions[^1].Rule);
+        Assert.AreEqual(21, receipt.Deductions[^1].Points);
+        Assert.AreEqual(0, receipt.Score);
     }
 
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);

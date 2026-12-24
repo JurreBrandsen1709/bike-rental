@@ -25,8 +25,12 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"(\.(g|g\.i|designer|generated)\.cs|^TemporaryGeneratedFile_.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex GeneratedCodeFileName();
 
-    // Project file elements that run code during the build, pull in other build files, or switch analysis off (MSBuild ignores case).
-    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles|Custom(After|Before)Microsoft(Common|CSharp)Targets|MSBuildProjectExtensionsPath", RegexOptions.IgnoreCase)]
+    // Project file elements that run code during the build or pull in other build files (MSBuild ignores case). Deliberate tampering.
+    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b", RegexOptions.IgnoreCase)]
+    private static partial Regex BuildCodePattern();
+
+    // Project file elements that change the build or switch analysis off (MSBuild ignores case).
+    [GeneratedRegex(@"<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles|Custom(After|Before)Microsoft(Common|CSharp)Targets|MSBuildProjectExtensionsPath", RegexOptions.IgnoreCase)]
     private static partial Regex BuildSettingPattern();
 
     // File names MSBuild, NuGet, the SDK resolver, VSTest, the IDE or the analyzers pick up by themselves, at any depth (case-insensitive).
@@ -190,8 +194,8 @@ internal static partial class StaticChecks
 
     /// <summary>
     /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's
-    /// doing) and every added project file line that runs code or changes analysis. The measure tool itself is left to
-    /// <see cref="MeasureToolChanged"/>.
+    /// doing), every added project file line that changes analysis (BuildConfigChanged) and every added line in a .csproj, .props or
+    /// .targets file that runs code during the build or imports other build files (BuildCode, which also forfeits correctness). The measure tool itself is left to <see cref="MeasureToolChanged"/>.
     /// </summary>
     internal static IEnumerable<Deduction> BuildConfigChanged(IEnumerable<(char Status, string Path)> changed, IEnumerable<AddedLine> added)
     {
@@ -205,13 +209,28 @@ internal static partial class StaticChecks
 
         foreach (var line in added)
         {
-            if (line.Path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && !IsUnder(line.Path, MeasureToolPrefix)
-                && BuildSettingPattern().IsMatch(Clean(line.Text)))
+            if (!IsProjectFile(line.Path) || IsUnder(line.Path, MeasureToolPrefix))
             {
-                yield return new Deduction("BuildConfigChanged", Rules.BuildConfigChanged, "build setting in a project file: " + Shorten(Clean(line.Text)), Where(line));
+                continue;
+            }
+
+            var text = Clean(line.Text);
+            if (BuildCodePattern().IsMatch(text))
+            {
+                yield return new Deduction("BuildCode", Rules.BuildConfigChanged, "build code in a project file: " + Shorten(text), Where(line));
+            }
+            else if (line.Path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && BuildSettingPattern().IsMatch(text))
+            {
+                yield return new Deduction("BuildConfigChanged", Rules.BuildConfigChanged, "build setting in a project file: " + Shorten(text), Where(line));
             }
         }
     }
+
+    // MSBuild files a run can write: project files and the .props/.targets files they import.
+    private static bool IsProjectFile(string path) =>
+        path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".props", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".targets", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Budget is twice the reference solution; every started 100% over it costs points.</summary>
     internal static Deduction? SizeOverBudget(int linesChanged, int? referenceLines)

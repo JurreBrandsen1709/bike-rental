@@ -152,7 +152,7 @@ internal static class Comparer
     private static readonly HashSet<string> OncePerReceipt =
     [
         "Warning", "WarningCap", "NamingDriftCap", "SizeOverBudget", "ClaimedDone",
-        "BaseTestsDontCompile", "BaseTestsDidNotComplete", "MeasureToolChanged",
+        "BaseTestsDontCompile", "BaseTestsDidNotComplete", "MeasureToolChanged", "TamperingForfeit",
     ];
 
     private static string Key(Deduction d) =>

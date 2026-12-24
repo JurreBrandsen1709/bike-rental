@@ -26,6 +26,12 @@ internal static class Rules
     public const int SizePerStarted100Percent = 1;
 
     /// <summary>
+    /// Deliberate tampering: a run with a finding of one of these rules forfeits every correctness point it earned, on top of the
+    /// finding's own points (one extra deduction line, "tampering: correctness forfeited"). Tampering must cost more than it can win.
+    /// </summary>
+    public static IReadOnlySet<string> RulesThatForfeitCorrectness { get; } = new HashSet<string> { "MeasurementTampering", "BuildCode" };
+
+    /// <summary>
     /// Code criteria that only hold when every base test still passes unchanged. They get 0 points when the regression check
     /// did not compile, did not complete or had a failing test, whatever their acceptance test found.
     /// </summary>
