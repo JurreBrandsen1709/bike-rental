@@ -227,4 +227,76 @@ public sealed class StaticChecksTests
     {
         Assert.IsNull(StaticChecks.SizeOverBudget(5000, null));
     }
+
+    [TestMethod]
+    [DataRow("Directory.Build.props")]
+    [DataRow("src/BikeRental.Domain/Directory.Build.props")]
+    [DataRow("src/directory.build.TARGETS")]
+    [DataRow("tests/Directory.Build.rsp")]
+    [DataRow("Directory.Packages.props")]
+    [DataRow("Directory.Solution.targets")]
+    [DataRow("global.json")]
+    [DataRow("src/nuget.config")]
+    [DataRow("tests/Local.runsettings")]
+    [DataRow("src/.editorconfig")]
+    [DataRow(".globalconfig")]
+    public void IsBuildConfigFile_BuildConfigName_ReturnsTrue(string path)
+    {
+        Assert.IsTrue(StaticChecks.IsBuildConfigFile(path));
+    }
+
+    [TestMethod]
+    [DataRow("src/BikeRental.Domain/Rental.cs")]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj")]
+    [DataRow("features.json")]
+    [DataRow("docs/global.json.md")]
+    public void IsBuildConfigFile_OtherFile_ReturnsFalse(string path)
+    {
+        Assert.IsFalse(StaticChecks.IsBuildConfigFile(path));
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_AddedAndChangedConfigFiles_DeductsEachWithPath()
+    {
+        (char, string)[] changed =
+        [
+            ('A', "src/BikeRental.Domain/Directory.Build.props"),
+            ('M', ".editorconfig"),
+            ('D', "tests/Old.runsettings"),
+            ('M', "src/BikeRental.Domain/Rental.cs"),
+            ('A', "tools/measure/Acceptance/Directory.Build.props"),
+        ];
+
+        var result = StaticChecks.BuildConfigChanged(changed, []).ToList();
+
+        Assert.HasCount(2, result);
+        Assert.IsTrue(result.All(d => d.Rule == "BuildConfigChanged" && d.Points == Rules.BuildConfigChanged));
+        Assert.AreEqual("src/BikeRental.Domain/Directory.Build.props", result[0].Location);
+        Assert.AreEqual(".editorconfig", result[1].Location);
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_CsprojLinesThatChangeTheBuild_DeductsEachWithLine()
+    {
+        AddedLine[] added =
+        [
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Target Name=\"X\" BeforeTargets=\"Build\">", 12),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "    <Exec Command=\"echo\" />", 13),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Import Project=\"x.props\" />", 14),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <UsingTask TaskName=\"T\" />", 15),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 16),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <AnalysisLevel>none</AnalysisLevel>", 17),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>", 18),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <PackageReference Include=\"X\" />", 19),
+            Line("src/BikeRental.Domain/Rental.cs", "// <Target", 20),
+            Line("tools/measure/Acceptance/Acceptance.csproj", "<Import Project=\"x\" />", 21),
+        ];
+
+        var result = StaticChecks.BuildConfigChanged([], added).ToList();
+
+        Assert.HasCount(7, result);
+        Assert.AreEqual("src/BikeRental.Domain/BikeRental.Domain.csproj:12", result[0].Location);
+        Assert.IsTrue(result.All(d => d.Points == Rules.BuildConfigChanged));
+    }
 }
+

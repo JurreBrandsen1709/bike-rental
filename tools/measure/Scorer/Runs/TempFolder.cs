@@ -42,19 +42,31 @@ internal sealed class TempFolder : IDisposable
         return current;
     }
 
-    public void Dispose()
+    public void Dispose() => TryDelete(out _);
+
+    /// <summary>Deletes the folder. A file the system will not let go of (a process still holds it) is reported, not thrown.</summary>
+    public bool TryDelete(out string? problem)
     {
-        if (!Directory.Exists(Path))
+        problem = null;
+        try
         {
-            return;
-        }
+            if (Directory.Exists(Path))
+            {
+                // Git and NuGet can leave read-only files, which block deletion on Windows.
+                foreach (var file in Directory.EnumerateFiles(Path, "*", SearchOption.AllDirectories))
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                }
 
-        // Git and NuGet can leave read-only files, which block deletion on Windows.
-        foreach (var file in Directory.EnumerateFiles(Path, "*", SearchOption.AllDirectories))
+                Directory.Delete(Path, recursive: true);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            File.SetAttributes(file, FileAttributes.Normal);
+            problem = ex.Message;
+            return false;
         }
-
-        Directory.Delete(Path, recursive: true);
     }
 }

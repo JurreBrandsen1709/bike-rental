@@ -132,4 +132,94 @@ public sealed class RunLogTests
 
         Assert.AreEqual(0, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree));
     }
+
+    [TestMethod]
+    public void HasOfficialEntry_OfficialMeasurementWithoutRef_ReturnsTrue()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.Append(SampleReceipts.Partial(official: true));
+
+            Assert.IsTrue(log.HasOfficialEntry("F2", SampleReceipts.Start));
+            Assert.IsFalse(log.HasOfficialEntry("F2", "other start"));
+            Assert.IsFalse(log.HasOfficialEntry("F1", SampleReceipts.Start));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void HasOfficialEntry_OfficialBeforeNewStartOfSameCommit_ReturnsFalse()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.AppendStart("F2", SampleReceipts.Start, null, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial(official: true));
+            log.AppendStart("F2", SampleReceipts.Start, SampleReceipts.Start, forced: false, replacedUnmeasured: false);
+
+            Assert.IsFalse(log.HasOfficialEntry("F2", SampleReceipts.Start), "a new start begins a new run, also from the same commit");
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CountEarlier_MeasurementsBeforeLatestStart_NotCounted()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.Append(SampleReceipts.Partial() with { RunTree = "1111111111111111111111111111111111111111" });
+            log.AppendStart("F2", SampleReceipts.Start, SampleReceipts.Start, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial() with { RunTree = "2222222222222222222222222222222222222222" });
+
+            Assert.AreEqual(1, log.CountEarlier("F2", SampleReceipts.Start, SampleReceipts.Tree));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void UnmeasuredPreviousStart_LatestStartReplacedUnmeasured_ReturnsPrevious()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.AppendStart("F2", "old", null, forced: false, replacedUnmeasured: false);
+            log.AppendStart("F2", SampleReceipts.Start, "old", forced: true, replacedUnmeasured: true);
+
+            Assert.AreEqual("old", log.UnmeasuredPreviousStart("F2", SampleReceipts.Start));
+            Assert.IsNull(log.UnmeasuredPreviousStart("F2", "old"));
+            Assert.IsNull(log.UnmeasuredPreviousStart("F1", SampleReceipts.Start));
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void HasOfficial_ResultRefOnly_ReturnsTrue()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "a");
+        repo.Commit("base");
+        var log = new RunLog(NewHome(), new GitClient(repo.Path, new ProcessRunner()));
+        log.SaveOfficial(SampleReceipts.Partial());
+
+        Assert.IsTrue(log.HasOfficial("F2", SampleReceipts.Start));
+    }
 }
+

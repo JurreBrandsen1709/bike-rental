@@ -18,7 +18,11 @@ internal sealed record CriterionLine(
     IReadOnlyList<string> FailedInputs,
     string? Note = null);
 
-/// <summary>Everything one measurement found. Stored as JSON (log, official result) and rendered as Markdown.</summary>
+/// <summary>
+/// Everything one measurement found. Stored as JSON (log, official result) and rendered as Markdown. <paramref name="Notes"/> are
+/// facts about the run that cost nothing but explain the receipt (a missing result ref, a moved start); <paramref name="ExplicitSeed"/>
+/// marks a measurement with --seed, which never counts.
+/// </summary>
 internal sealed record Receipt(
     string Feature,
     string Title,
@@ -39,7 +43,9 @@ internal sealed record Receipt(
     IReadOnlyList<Deduction> Deductions,
     int Correctness,
     int CorrectnessMax,
-    int Score)
+    int Score,
+    IReadOnlyList<string>? Notes = null,
+    bool ExplicitSeed = false)
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 

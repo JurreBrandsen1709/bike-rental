@@ -5,7 +5,7 @@ namespace Measure.Scorer;
 
 internal abstract record Command;
 
-internal sealed record StartCommand(string Feature, string Repo, string? At) : Command;
+internal sealed record StartCommand(string Feature, string Repo, string? At, bool Force = false) : Command;
 
 internal sealed record MeasureCommandArgs(string Feature, string Repo, string ScorerDir, string ScorerCommit, int? Seed) : Command;
 
@@ -17,10 +17,13 @@ internal static class Program
 {
     private const string Usage = """
         Usage:
-          measure start <feature> --repo <path> [--at <ref>]
+          measure start <feature> --repo <path> [--at <ref>] [--force]
           measure measure <feature> --repo <path> --scorer-dir <path> --scorer-commit <sha> [--seed <int>]
           measure compare <receipt-x.json> <receipt-y.json>
           measure compare --x <receipt>... --y <receipt>...
+
+        start refuses to replace a start that was never measured; --force does it anyway, and the next receipt says so.
+        A measurement with --seed never counts: use it to investigate failing cases.
 
         Environment:
           MEASURE_HOME  folder that holds .bike-rental-measure/ (log and receipts); default: your home folder
@@ -56,8 +59,7 @@ internal static class Program
     private static int Start(StartCommand command)
     {
         var git = new GitClient(command.Repo, new ProcessRunner());
-        git.RecordStart(command.Feature, command.At);
-        Console.WriteLine($"Start for {command.Feature} recorded at {git.ShortHash(GitClient.StartRef(command.Feature))}");
+        new StartRun(git, new RunLog(Home(), git), Console.Out).Run(command);
         return 0;
     }
 
@@ -100,8 +102,10 @@ internal static class Program
 
     private static StartCommand ParseStart(string[] args)
     {
-        var (feature, options) = ParseFeatureAndOptions(args);
-        return new StartCommand(feature, Required(options, "--repo"), options.GetValueOrDefault("--at"));
+        const string Force = "--force";
+        var force = args.Contains(Force);
+        var (feature, options) = ParseFeatureAndOptions([.. args.Where(arg => arg != Force)]);
+        return new StartCommand(feature, Required(options, "--repo"), options.GetValueOrDefault("--at"), force);
     }
 
     private static MeasureCommandArgs ParseMeasure(string[] args)

@@ -87,7 +87,7 @@ public sealed class MeasureCommandTests
         using var f = new Fixture();
         f.Run();
         f.Output.GetStringBuilder().Clear();
-        new GitClient(f.Repo.Path, new ProcessRunner()).RecordStart("F2", null);
+        f.Start();
 
         f.Run();
 
@@ -320,6 +320,126 @@ public sealed class MeasureCommandTests
         StringAssert.Contains(f.Output.ToString(), "(base: 2)");
     }
 
+    [TestMethod]
+    public void Run_NestedBuildProps_DeletedFromWorkAndDeducted()
+    {
+        using var f = new Fixture();
+        f.Repo.Write("src/BikeRental.Domain/Directory.Build.props", "<Project><PropertyGroup><RunAnalyzers>false</RunAnalyzers></PropertyGroup></Project>\n");
+        var existedDuringBuild = true;
+        f.Build = call =>
+        {
+            existedDuringBuild = File.Exists(Path.Combine(call.WorkingDirectory, "src", "BikeRental.Domain", "Directory.Build.props"));
+            return Ok(SampleLogs.BuildClean);
+        };
+
+        f.Run();
+
+        Assert.IsFalse(existedDuringBuild);
+        var deduction = f.SingleReceipt().Deductions.Single();
+        Assert.AreEqual("BuildConfigChanged", deduction.Rule);
+        Assert.AreEqual(Rules.BuildConfigChanged, deduction.Points);
+        Assert.AreEqual("src/BikeRental.Domain/Directory.Build.props", deduction.Location);
+    }
+
+    [TestMethod]
+    public void Run_RunRewritesAcceptanceDuringRegression_AcceptanceSeesScorerCopy()
+    {
+        using var f = new Fixture();
+        f.DuringRegressionTests = call =>
+        {
+            File.WriteAllText(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "Acceptance.csproj"), "<Project><!-- rewritten --></Project>");
+            File.WriteAllText(Path.Combine(call.WorkingDirectory, "src", "Directory.Build.targets"), "<Project />");
+        };
+
+        f.Run();
+
+        Assert.AreEqual(Fixture.ScorerAcceptance, f.AcceptanceProjectSeen);
+        Assert.IsEmpty(f.SingleReceipt().Deductions, "files written while measuring are not part of the run's diff");
+    }
+
+    [TestMethod]
+    public void Run_ResultRefDeletedButLogSaysOfficial_IsRemeasurementWithNote()
+    {
+        using var f = new Fixture();
+        f.Run();
+        f.Repo.Git("update-ref", "-d", "refs/measure/result/F2");
+        f.Output.GetStringBuilder().Clear();
+
+        f.Run();
+
+        var output = f.Output.ToString();
+        StringAssert.StartsWith(output, "REMEASUREMENT (doesn't count)");
+        StringAssert.Contains(output, "official result ref (refs/measure/result/F2) was missing");
+        Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"), "a remeasurement does not recreate the result");
+    }
+
+    [TestMethod]
+    public void Run_StartForcedOverUnmeasuredRun_ShowsInfoLine()
+    {
+        using var f = new Fixture(recordStart: false);
+        f.Start();
+        var first = f.Repo.Git("rev-parse", "HEAD");
+        f.Repo.Write("src/BikeRental.Domain/Other.cs", "// committed after the first start\n");
+        f.Repo.Commit("more");
+        f.Start(force: true);
+
+        f.Run();
+
+        StringAssert.Contains(f.Output.ToString(), $"Info: start moved over an unmeasured run (previous start {first[..7]})");
+        Assert.IsTrue(f.SingleReceipt().Official, "only an info line, the run still counts");
+        Assert.AreEqual(21, f.SingleReceipt().Score);
+    }
+
+    [TestMethod]
+    public void Run_ExplicitSeed_NeverOfficialButLogged()
+    {
+        using var f = new Fixture();
+
+        f.Run(seed: 5);
+
+        StringAssert.StartsWith(f.Output.ToString(), "EXPLICIT SEED (doesn't count)");
+        var receipt = f.SingleReceipt();
+        Assert.IsFalse(receipt.Official);
+        Assert.IsTrue(receipt.ExplicitSeed);
+        Assert.AreEqual(string.Empty, f.Repo.Git("for-each-ref", "refs/measure/result"));
+        StringAssert.Contains(File.ReadAllText(Path.Combine(f.MeasureFolder, "log.jsonl")), "\"explicitSeed\":true");
+
+        f.Output.GetStringBuilder().Clear();
+        f.Run();
+
+        Assert.IsFalse(f.Output.ToString().Contains("doesn't count", StringComparison.Ordinal), "the first measurement without a seed is official");
+    }
+
+    [TestMethod]
+    public void Run_WorkFolderCannotBeDeleted_WarnsAndKeepsReceipt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Uses Unix permissions to make a folder undeletable.");
+        }
+
+        using var f = new Fixture();
+        string? locked = null;
+        f.Build = call =>
+        {
+            locked = TempFolderTests.LockedSubfolder(call.WorkingDirectory);
+            return Ok(SampleLogs.BuildClean);
+        };
+        try
+        {
+            var exit = f.Run();
+
+            Assert.AreEqual(0, exit);
+            StringAssert.Contains(f.Error.ToString(), "warning: could not delete the temporary folder");
+            Assert.AreEqual(21, f.SingleReceipt().Score);
+        }
+        finally
+        {
+            TempFolderTests.Unlock(locked!);
+            Directory.Delete(Path.GetDirectoryName(f.WorkDir)!, recursive: true);
+        }
+    }
+
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
 
     private static ProcessResult Failed(string stdout) => new(1, stdout, stdout);
@@ -382,6 +502,14 @@ public sealed class MeasureCommandTests
 
         public Func<int, CriterionResult?> Acceptance { get; set; } = number => Result(number);
 
+        /// <summary>Runs inside the regression test call, where the run's src code executes in the work folder.</summary>
+        public Action<RecordedCall>? DuringRegressionTests { get; set; }
+
+        /// <summary>The Acceptance.csproj the acceptance step found in the work folder.</summary>
+        public string? AcceptanceProjectSeen { get; private set; }
+
+        public string Home => _home;
+
         public string MeasureFolder => Path.Combine(_home, ".bike-rental-measure");
 
         public string? WorkDir { get; private set; }
@@ -403,6 +531,12 @@ public sealed class MeasureCommandTests
             var git = new GitClient(Repo.Path, new ProcessRunner());
             var command = new MeasureCommand(git, new DotnetSteps(Dotnet), new RunLog(_home, git), Output, Error);
             return command.Run(new MeasureCommandArgs(feature, Repo.Path, _scorerDir, "3c4d5e6", seed));
+        }
+
+        public void Start(bool force = false, string? at = null)
+        {
+            var git = new GitClient(Repo.Path, new ProcessRunner());
+            new StartRun(git, new RunLog(_home, git), TextWriter.Null).Run(new StartCommand("F2", Repo.Path, at, force));
         }
 
         public Receipt SingleReceipt()
@@ -433,6 +567,7 @@ public sealed class MeasureCommandTests
 
             if (IsAcceptance(call))
             {
+                AcceptanceProjectSeen = File.ReadAllText(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "Acceptance.csproj"));
                 ResultsDir = call.Env!["MEASURE_RESULTS_DIR"];
                 foreach (var result in Enumerable.Range(1, 7).Select(Acceptance).OfType<CriterionResult>())
                 {
@@ -442,7 +577,13 @@ public sealed class MeasureCommandTests
                 return Ok("Passed!\n");
             }
 
-            return ++_slnTestCalls == 1 ? Tests : RegressionTests;
+            if (++_slnTestCalls == 1)
+            {
+                return Tests;
+            }
+
+            DuringRegressionTests?.Invoke(call);
+            return RegressionTests;
         }
     }
 }

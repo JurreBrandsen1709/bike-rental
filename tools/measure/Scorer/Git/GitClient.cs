@@ -19,17 +19,21 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     /// Records the commit a feature starts from. Without <paramref name="at"/> the working folder must be clean,
     /// otherwise the start would not describe what the student begins with.
     /// </summary>
-    internal void RecordStart(string feature, string? at)
+    internal string RecordStart(string feature, string? at)
     {
         if (at is null && Git(["status", "--porcelain"], optionalLocks: false).Trim().Length > 0)
         {
             throw new ScorerException("Commit or stash your changes before start.");
         }
 
-        var commit = Git(["rev-parse", "--verify", (at ?? "HEAD") + "^{commit}"]).Trim();
+        var commit = ResolveCommit(at ?? "HEAD");
         Git(["update-ref", StartRef(feature), commit]);
         Git(["update-ref", "-d", ResultRefPrefix + feature]);
+        return commit;
     }
+
+    /// <summary>The full hash of the commit <paramref name="rev"/> names.</summary>
+    internal string ResolveCommit(string rev) => Git(["rev-parse", "--verify", rev + "^{commit}"]).Trim();
 
     /// <summary>
     /// Stores <paramref name="content"/> as a git object and points refs/measure/result/&lt;feature&gt; at it, so the official result

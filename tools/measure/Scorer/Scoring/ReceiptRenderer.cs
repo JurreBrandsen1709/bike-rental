@@ -26,7 +26,11 @@ internal static class ReceiptRenderer
     public static string Markdown(Receipt receipt, bool showInputs)
     {
         var rows = new List<(string Left, string? Right)>();
-        if (!receipt.Official)
+        if (receipt.ExplicitSeed)
+        {
+            rows.Add(("EXPLICIT SEED (doesn't count)", null));
+        }
+        else if (!receipt.Official)
         {
             rows.Add(("REMEASUREMENT (doesn't count)", null));
         }
@@ -45,6 +49,7 @@ internal static class ReceiptRenderer
 
         rows.Add(("Score", $"{receipt.Score} / {receipt.CorrectnessMax}"));
         rows.Add((Info(receipt), null));
+        rows.AddRange((receipt.Notes ?? []).Select(note => ("Info: " + note, (string?)null)));
         return Layout(rows);
     }
 

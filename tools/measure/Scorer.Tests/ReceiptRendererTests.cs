@@ -151,4 +151,27 @@ public sealed class ReceiptRendererTests
 
         StringAssert.Contains(ReceiptRenderer.Markdown(receipt, showInputs: false), "4 earlier measurements of this run");
     }
+
+    [TestMethod]
+    public void Markdown_ExplicitSeed_StartsWithExplicitSeedLine()
+    {
+        var receipt = SampleReceipts.Partial(official: false) with { ExplicitSeed = true };
+
+        var lines = LinesOf(ReceiptRenderer.Markdown(receipt, showInputs: true));
+
+        Assert.AreEqual("EXPLICIT SEED (doesn't count)", lines[0]);
+        Assert.DoesNotContain("REMEASUREMENT (doesn't count)", lines);
+    }
+
+    [TestMethod]
+    public void Markdown_Notes_PrintedAfterInfo()
+    {
+        var receipt = SampleReceipts.Partial() with { Notes = ["start moved over an unmeasured run (previous start 1234567)"] };
+
+        var lines = LinesOf(ReceiptRenderer.Markdown(receipt, showInputs: false));
+
+        var info = Array.FindIndex(lines, l => l.StartsWith("Info:", StringComparison.Ordinal));
+        Assert.AreEqual("Info: start moved over an unmeasured run (previous start 1234567)", lines[info + 1]);
+    }
 }
+

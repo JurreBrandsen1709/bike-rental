@@ -22,9 +22,13 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     // Student code can hang (endless loop, deadlock). A hung test host is stopped after two minutes and the run counts as not finished.
     private static readonly string[] HangTimeoutArgs = ["--blame-hang-timeout", "2m"];
 
+    // No MSBuild nodes or compiler servers outlive a step: they would keep the work folder busy and the process pipes open.
+    private static readonly string[] NoBuildServers = ["-nodeReuse:false", "--disable-build-servers"];
+
     // Warnings are counted, so they must not turn into errors. --no-incremental makes every run report all warnings.
-    private static readonly string[] BuildArgs = ["build", Solution, "--no-incremental", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo"];
-    private static readonly string[] TestArgs = ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs];
+    private static readonly string[] BuildArgs = ["build", Solution, "--no-incremental", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. NoBuildServers];
+    private static readonly string[] TestArgs =
+        ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs, .. NoBuildServers];
 
     private static readonly JsonSerializerOptions ResultOptions = new(JsonSerializerDefaults.Web);
 
@@ -90,7 +94,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             File.Delete(stale);
         }
 
-        string[] args = ["test", AcceptanceProject, "--filter", $"TestCategory={feature}", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. HangTimeoutArgs];
+        string[] args = ["test", AcceptanceProject, "--filter", $"TestCategory={feature}", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. HangTimeoutArgs, .. NoBuildServers];
         var env = new Dictionary<string, string>(EnglishOutput)
         {
             ["MEASURE_SEED"] = seed.ToString(CultureInfo.InvariantCulture),

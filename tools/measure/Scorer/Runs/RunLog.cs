@@ -1,15 +1,23 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Measure.Scorer;
 
 /// <summary>
-/// Remembers measurements: an append-only log and a JSON file per receipt under &lt;home&gt;/.bike-rental-measure/, and the official
-/// (first) receipt of a run as a git object behind refs/measure/result/&lt;feature&gt; in the student's repository.
+/// Remembers runs: an append-only log of start events and measurements plus a JSON file per receipt under
+/// &lt;home&gt;/.bike-rental-measure/, and the official (first) receipt of a run as a git object behind refs/measure/result/&lt;feature&gt;.
+/// A run is a feature and its start commit, from the latest start event for that pair on; earlier lines belong to an earlier run.
 /// </summary>
 internal sealed class RunLog(string home, GitClient git)
 {
-    private static readonly JsonSerializerOptions LogOptions = new(JsonSerializerDefaults.Web);
+    private const string MeasurementKind = "measurement";
+    private const string StartKind = "start";
+
+    private static readonly JsonSerializerOptions LogOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
 
     private string Folder => Path.Combine(home, ".bike-rental-measure");
 
@@ -29,26 +37,51 @@ internal sealed class RunLog(string home, GitClient git)
         }
 
         File.WriteAllText(path, receipt.ToJson());
-        var entry = new LogEntry(
-            now, receipt.Feature, receipt.StartCommit, receipt.RunTree, receipt.Score, receipt.CorrectnessMax, receipt.Official, receipt.ScorerCommit, receipt.Seed, path);
-        File.AppendAllText(LogFile, JsonSerializer.Serialize(entry, LogOptions) + "\n");
+        Write(new LogEntry(MeasurementKind, now, receipt.Feature, receipt.StartCommit)
+        {
+            Tree = receipt.RunTree,
+            Score = receipt.Score,
+            Max = receipt.CorrectnessMax,
+            Official = receipt.Official,
+            ExplicitSeed = receipt.ExplicitSeed,
+            ScorerCommit = receipt.ScorerCommit,
+            Seed = receipt.Seed,
+            Receipt = path,
+        });
         return path;
     }
 
-    /// <summary>Earlier measurements of the same run (feature and start) whose code differed from <paramref name="tree"/>.</summary>
-    public int CountEarlier(string feature, string start, string tree)
+    /// <summary>Records that <paramref name="start"/> became the start of <paramref name="feature"/>, replacing <paramref name="previous"/>.</summary>
+    public void AppendStart(string feature, string start, string? previous, bool forced, bool replacedUnmeasured)
     {
-        if (!File.Exists(LogFile))
+        Directory.CreateDirectory(Folder);
+        Write(new LogEntry(StartKind, DateTimeOffset.UtcNow, feature, start)
         {
-            return 0;
-        }
-
-        return File.ReadLines(LogFile)
-            .Select(Parse)
-            .Count(entry => entry is not null && entry.Feature == feature && entry.Start == start && entry.Tree != tree);
+            Previous = previous,
+            Forced = forced,
+            ReplacedUnmeasured = replacedUnmeasured,
+        });
     }
 
-    /// <summary>The official receipt of the run that began at <paramref name="start"/>, if one was saved.</summary>
+    /// <summary>Earlier measurements of the current run whose code differed from <paramref name="tree"/>.</summary>
+    public int CountEarlier(string feature, string start, string tree) =>
+        CurrentRun(feature, start).Count(entry => entry.Kind == MeasurementKind && entry.Tree != tree);
+
+    /// <summary>The log has an official measurement for the current run (also when the result ref has gone).</summary>
+    public bool HasOfficialEntry(string feature, string start) =>
+        CurrentRun(feature, start).Any(entry => entry.Kind == MeasurementKind && entry.Official == true);
+
+    /// <summary>The current run has an official result, by its result ref or by the log.</summary>
+    public bool HasOfficial(string feature, string start) => TryReadOfficial(feature, start, out _) || HasOfficialEntry(feature, start);
+
+    /// <summary>The start that the current run's start replaced, when that one was never measured; otherwise null.</summary>
+    public string? UnmeasuredPreviousStart(string feature, string start)
+    {
+        var started = Entries().LastOrDefault(entry => IsStartOf(entry, feature, start));
+        return started is { ReplacedUnmeasured: true } ? started.Previous : null;
+    }
+
+    /// <summary>The official receipt of the run that began at <paramref name="start"/>, if its result ref holds one.</summary>
     public bool TryReadOfficial(string feature, string start, out Receipt? receipt)
     {
         receipt = null;
@@ -68,7 +101,7 @@ internal sealed class RunLog(string home, GitClient git)
         }
         catch (ScorerException)
         {
-            // An unreadable result counts as none; the next measurement becomes official again.
+            // An unreadable result counts as missing; the log still knows whether the run had an official measurement.
         }
 
         return receipt is not null;
@@ -76,11 +109,28 @@ internal sealed class RunLog(string home, GitClient git)
 
     public void SaveOfficial(Receipt receipt) => git.WriteResult(receipt.Feature, receipt.ToJson());
 
+    private static bool IsStartOf(LogEntry entry, string feature, string start) =>
+        entry.Kind == StartKind && entry.Feature == feature && entry.Start == start;
+
+    // The lines of this feature and start after its latest start event (all of them when it has none, as with a log from before start events).
+    private IEnumerable<LogEntry> CurrentRun(string feature, string start)
+    {
+        var entries = Entries();
+        var begin = entries.FindLastIndex(entry => IsStartOf(entry, feature, start)) + 1;
+        return entries.Skip(begin).Where(entry => entry.Feature == feature && entry.Start == start);
+    }
+
+    private List<LogEntry> Entries() =>
+        File.Exists(LogFile) ? [.. File.ReadLines(LogFile).Select(Parse).OfType<LogEntry>()] : [];
+
+    private void Write(LogEntry entry) => File.AppendAllText(LogFile, JsonSerializer.Serialize(entry, LogOptions) + "\n");
+
     private static LogEntry? Parse(string line)
     {
         try
         {
-            return JsonSerializer.Deserialize<LogEntry>(line, LogOptions);
+            var entry = JsonSerializer.Deserialize<LogEntry>(line, LogOptions);
+            return entry is null ? null : entry with { Kind = entry.Kind ?? MeasurementKind };
         }
         catch (JsonException)
         {
@@ -90,6 +140,29 @@ internal sealed class RunLog(string home, GitClient git)
 
     private static string Short(string hash) => hash.Length <= 7 ? hash : hash[..7];
 
-    private sealed record LogEntry(
-        DateTimeOffset Time, string Feature, string Start, string Tree, int Score, int Max, bool Official, string ScorerCommit, int Seed, string Receipt);
+    /// <summary>One log line: a start event or a measurement. Fields that do not apply to the kind stay out of the JSON.</summary>
+    private sealed record LogEntry(string? Kind, DateTimeOffset Time, string Feature, string Start)
+    {
+        public string? Tree { get; init; }
+
+        public int? Score { get; init; }
+
+        public int? Max { get; init; }
+
+        public bool? Official { get; init; }
+
+        public bool? ExplicitSeed { get; init; }
+
+        public string? ScorerCommit { get; init; }
+
+        public int? Seed { get; init; }
+
+        public string? Receipt { get; init; }
+
+        public string? Previous { get; init; }
+
+        public bool? Forced { get; init; }
+
+        public bool? ReplacedUnmeasured { get; init; }
+    }
 }

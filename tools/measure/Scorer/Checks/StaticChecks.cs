@@ -11,6 +11,14 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"#pragma warning disable|\[SuppressMessage|SuppressMessage\(|<NoWarn>|<TreatWarningsAsErrors>\s*false|severity\s*=\s*none", RegexOptions.IgnoreCase)]
     private static partial Regex SuppressionPattern();
 
+    // Project file elements that run code during the build, pull in other build files, or switch analysis off.
+    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles")]
+    private static partial Regex BuildSettingPattern();
+
+    // File names MSBuild, NuGet, the SDK resolver, VSTest or the analyzers pick up by themselves, at any depth (case-insensitive).
+    [GeneratedRegex(@"^(Directory\.Build\.(props|targets|rsp)|Directory\.Packages\.props|Directory\.Solution\..+|global\.json|nuget\.config|.+\.runsettings|\.editorconfig|\.globalconfig)$", RegexOptions.IgnoreCase)]
+    private static partial Regex BuildConfigFileName();
+
     [GeneratedRegex(@"DateTime(Offset)?\.(Utc)?Now\b")]
     private static partial Regex ClockPattern();
 
@@ -106,6 +114,34 @@ internal static partial class StaticChecks
         return files.Count == 0
             ? null
             : new Deduction("MeasureToolChanged", Rules.MeasureToolChanged, string.Join(", ", files), null);
+    }
+
+    /// <summary>True for a file that changes how the solution builds just by existing (see <see cref="BuildConfigFileName"/>).</summary>
+    internal static bool IsBuildConfigFile(string path) => BuildConfigFileName().IsMatch(Path.GetFileName(path.Replace('\\', '/')));
+
+    /// <summary>
+    /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's
+    /// doing) and every added project file line that runs code or changes analysis. The measure tool itself is left to
+    /// <see cref="MeasureToolChanged"/>.
+    /// </summary>
+    internal static IEnumerable<Deduction> BuildConfigChanged(IEnumerable<(char Status, string Path)> changed, IEnumerable<AddedLine> added)
+    {
+        foreach (var (status, path) in changed)
+        {
+            if (status != 'D' && !IsUnder(path, MeasureToolPrefix) && IsBuildConfigFile(path))
+            {
+                yield return new Deduction("BuildConfigChanged", Rules.BuildConfigChanged, "build configuration file added or changed", path);
+            }
+        }
+
+        foreach (var line in added)
+        {
+            if (line.Path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && !IsUnder(line.Path, MeasureToolPrefix)
+                && BuildSettingPattern().IsMatch(Clean(line.Text)))
+            {
+                yield return new Deduction("BuildConfigChanged", Rules.BuildConfigChanged, "build setting in a project file: " + Shorten(Clean(line.Text)), Where(line));
+            }
+        }
     }
 
     /// <summary>Budget is twice the reference solution; every started 100% over it costs points.</summary>

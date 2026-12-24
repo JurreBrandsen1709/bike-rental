@@ -75,4 +75,21 @@ public sealed class ProgramArgsTests
         Assert.ThrowsExactly<UsageException>(() =>
             Program.ParseArgs(["measure", "F2", "--repo", "/r", "--scorer-dir", "/s", "--scorer-commit", "abc", "--seed", "12a"]));
     }
+
+    [TestMethod]
+    public void ParseArgs_StartWithForce_SetsForce()
+    {
+        var command = Program.ParseArgs(["start", "F2", "--force", "--repo", "/r", "--at", "main"]);
+
+        Assert.AreEqual(new StartCommand("F2", "/r", "main", Force: true), command);
+    }
+
+    [TestMethod]
+    public void ParseArgs_StartWithoutForce_ForceIsFalse()
+    {
+        var command = Assert.IsInstanceOfType<StartCommand>(Program.ParseArgs(["start", "F2", "--repo", "/r"]));
+
+        Assert.IsFalse(command.Force);
+    }
 }
+
