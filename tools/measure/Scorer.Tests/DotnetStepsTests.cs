@@ -5,6 +5,8 @@ public sealed class DotnetStepsTests
 {
     private static readonly string[] ExpectedFailedTest = ["RoundToCents_HalfCentAmounts_RoundsHalfAwayFromZero"];
 
+    private static readonly string[] ExpectedOnlyA = ["tests/A.cs"];
+
     private const string BaseTest = "namespace T;\npublic class A { }\n";
 
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
@@ -177,5 +179,115 @@ public sealed class DotnetStepsTests
         Assert.IsTrue(result.Compiles);
         Assert.IsFalse(result.Completed);
         Assert.AreEqual(0, result.FailedTests.Count);
+    }
+
+    [TestMethod]
+    public void Regression_RunRenamedBaseTestFile_RemovesRenamedCopyAndRestoresOriginal()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        work.Write("tests/Sub/Renamed.cs", BaseTest);
+        var filesDuringBuild = new List<string>();
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                filesDuringBuild.AddRange(Directory.EnumerateFiles(Path.Combine(work.Path, "tests"), "*", SearchOption.AllDirectories)
+                    .Select(file => Path.GetRelativePath(work.Path, file).Replace('\\', '/')));
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        CollectionAssert.AreEqual(ExpectedOnlyA, filesDuringBuild);
+        Assert.AreEqual(BaseTest, File.ReadAllText(Path.Combine(work.Path, "tests", "A.cs")));
+    }
+
+    [TestMethod]
+    public void Regression_RunAddedTestFile_IsNotPartOfRegression()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        work.Write("tests/A.cs", BaseTest);
+        work.Write("tests/NewFailingTests.cs", "// added by the run\n");
+        work.Write("src/Keep.cs", "// student code\n");
+        var addedFileExistedDuringBuild = true;
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                addedFileExistedDuringBuild = File.Exists(Path.Combine(work.Path, "tests", "NewFailingTests.cs"));
+            }
+
+            return IsBuild(call) ? Ok(SampleLogs.BuildClean) : Ok(SampleLogs.TestAllPassed);
+        });
+
+        new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsFalse(addedFileExistedDuringBuild);
+        Assert.IsTrue(File.Exists(Path.Combine(work.Path, "src", "Keep.cs")), "only tests/ is replaced");
+    }
+
+    [TestMethod]
+    public void Regression_FailedCountWithoutNamedTests_ReturnsNotCompleted()
+    {
+        var result = RegressionWith(Failed("Total tests: 3\n     Passed: 2\n     Failed: 1\n"));
+
+        Assert.IsTrue(result.Compiles);
+        Assert.IsFalse(result.Completed);
+    }
+
+    [TestMethod]
+    public void Regression_NonZeroExitWithoutFailedTests_ReturnsNotCompleted()
+    {
+        var result = RegressionWith(Failed(SampleLogs.TestAllPassed));
+
+        Assert.IsTrue(result.Compiles);
+        Assert.IsFalse(result.Completed);
+    }
+
+    [TestMethod]
+    public void Regression_FailedTestsAreNamed_ReturnsCompleted()
+    {
+        var result = RegressionWith(Failed(SampleLogs.TestOneFailed));
+
+        Assert.IsTrue(result.Completed);
+        Assert.AreEqual(1, result.FailedTests.Count);
+    }
+
+    [TestMethod]
+    public void BuildAndTest_AnyCall_AsksDotnetForEnglishOutput()
+    {
+        var runner = new FakeProcessRunner(Ok(SampleLogs.TestAllPassed));
+        var steps = new DotnetSteps(runner);
+
+        steps.Build("/work");
+        steps.Test("/work");
+
+        Assert.AreEqual(2, runner.Calls.Count);
+        foreach (var call in runner.Calls)
+        {
+            Assert.IsNotNull(call.Env);
+            Assert.AreEqual("en", call.Env["DOTNET_CLI_UI_LANGUAGE"]);
+            Assert.AreEqual("1033", call.Env["VSLANG"]);
+        }
+    }
+
+    private static RegressionResult RegressionWith(ProcessResult testResult)
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call => IsBuild(call) ? Ok(SampleLogs.BuildClean) : testResult);
+
+        return new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
     }
 }
