@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Measure.Scorer.Tests;
 
@@ -55,6 +56,23 @@ internal static class BuildOutput
         };
         File.WriteAllText(Path.Combine(bin, name + ".deps.json"), JsonSerializer.Serialize(deps));
         File.WriteAllText(Path.Combine(projectDir, "obj", "project.assets.json"), JsonSerializer.Serialize(new { version = 3, libraries = assetsLibraries }));
+    }
+
+    /// <summary>
+    /// Adds a library of <paramref name="kind"/> ("package" or "reference") to the deps.json <see cref="Write"/> wrote, with one runtime
+    /// file lib/net10.0/&lt;name&gt;.dll, and lets <paramref name="writeDll"/> write that file into bin/.
+    /// </summary>
+    public static void AddLibrary(string workDir, string testProject, string kind, string name, Action<string> writeDll)
+    {
+        var projectDir = Path.GetDirectoryName(Path.Combine(workDir, testProject))!;
+        var bin = Path.Combine(projectDir, Bin);
+        var depsFile = Path.Combine(bin, Path.GetFileNameWithoutExtension(testProject) + ".deps.json");
+        var deps = JsonNode.Parse(File.ReadAllText(depsFile))!;
+        var key = name + "/1.0.0";
+        deps["targets"]![Target]![key] = new JsonObject { ["runtime"] = new JsonObject { [$"lib/net10.0/{name}.dll"] = new JsonObject() } };
+        deps["libraries"]![key] = new JsonObject { ["type"] = kind, ["serviceable"] = false, ["sha512"] = string.Empty };
+        File.WriteAllText(depsFile, deps.ToJsonString());
+        writeDll(Path.Combine(bin, name + ".dll"));
     }
 
     /// <summary>The clean output of the base test project: it loads the three src projects, which declare only BikeRental.* types.</summary>

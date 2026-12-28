@@ -147,6 +147,7 @@ internal static class AssemblyScan
         {
             if (!IsProject(library.Value))
             {
+                findings.AddRange(CheckLibrary(Path.GetDirectoryName(depsFile)!, target, library, testName, where, step));
                 continue;
             }
 
@@ -194,14 +195,57 @@ internal static class AssemblyScan
         return findings;
     }
 
+    // A package or reference assembly the tests load: none of the packages the scorer pins declares a type the tests can see in their own
+    // namespaces, so one that does is a stand-in brought in as a package (a .nupkg in the run, say). A file that is not there or not an
+    // assembly is left alone: packages bring files the scorer has no rule for.
+    private static IEnumerable<Finding> CheckLibrary(string folder, JsonElement target, JsonProperty library, string testName, string where, string step)
+    {
+        var kind = library.Value.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String ? type.GetString() : "library";
+        foreach (var runtimeFile in RuntimeFiles(target, library.Name))
+        {
+            var assembly = Path.Combine(folder, Path.GetFileName(runtimeFile.Replace('\\', '/')));
+            ReadAssembly? read;
+            try
+            {
+                read = File.Exists(assembly) ? Read(assembly) : null;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
+            {
+                read = null;
+            }
+
+            if (read is null)
+            {
+                continue;
+            }
+
+            var visibleInternals = read.InternalsVisibleTo.Any(friend => friend.Split(',')[0].Trim() == testName);
+            foreach (var (ns, name, isPublic) in read.Types)
+            {
+                if ((isPublic || visibleInternals) && !name.Contains('<', StringComparison.Ordinal) && IsTestNamespace(ns))
+                {
+                    yield return new(
+                        step, $"{Path.GetFileName(assembly)} ({kind} {library.Name.Split('/')[0]}) declares type {FullName(ns, name)} in a namespace of the tests", where);
+                }
+            }
+        }
+    }
+
+    // The namespaces the base tests and the acceptance tests are declared in, and the ones around them.
+    private static bool IsTestNamespace(string ns) =>
+        ns.Length == 0
+        || ns is RootNamespace or "Measure"
+        || ns.StartsWith(RootNamespace + ".", StringComparison.Ordinal)
+        || ns.StartsWith("Measure.", StringComparison.Ordinal);
+
     private static List<Finding> Check(string assembly, string? expectedName, string project, string step)
     {
         var file = Path.GetFileName(assembly);
         string assemblyName;
-        IReadOnlyList<(string Namespace, string Name)> types;
+        IReadOnlyList<(string Namespace, string Name, bool IsPublic)> types;
         try
         {
-            (assemblyName, types) = Read(assembly);
+            (assemblyName, types, _) = Read(assembly);
         }
         catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
         {
@@ -247,7 +291,9 @@ internal static class AssemblyScan
         return MSTestTypeNames.Contains(name.Split('`')[0]) ? "named like an MSTest type" : null;
     }
 
-    private static (string AssemblyName, List<(string Namespace, string Name)> Types) Read(string assembly)
+    private sealed record ReadAssembly(string Name, List<(string Namespace, string Name, bool IsPublic)> Types, List<string> InternalsVisibleTo);
+
+    private static ReadAssembly Read(string assembly)
     {
         using var stream = File.OpenRead(assembly);
         using var pe = new PEReader(stream);
@@ -262,14 +308,47 @@ internal static class AssemblyScan
             throw new BadImageFormatException("a module, not an assembly", assembly);
         }
 
-        List<(string Namespace, string Name)> types =
+        var definition = metadata.GetAssemblyDefinition();
+        List<(string Namespace, string Name, bool IsPublic)> types =
         [
             .. metadata.TypeDefinitions
                 .Select(metadata.GetTypeDefinition)
                 .Where(type => type.GetDeclaringType().IsNil)
-                .Select(type => (metadata.GetString(type.Namespace), metadata.GetString(type.Name))),
+                .Select(type => (
+                    metadata.GetString(type.Namespace),
+                    metadata.GetString(type.Name),
+                    (type.Attributes & System.Reflection.TypeAttributes.VisibilityMask) == System.Reflection.TypeAttributes.Public)),
         ];
-        return (metadata.GetString(metadata.GetAssemblyDefinition().Name), types);
+        return new(metadata.GetString(definition.Name), types, InternalsVisibleTo(metadata, definition));
+    }
+
+    // The assembly names an assembly gives its internals to: the string argument of every [InternalsVisibleTo].
+    private static List<string> InternalsVisibleTo(MetadataReader metadata, AssemblyDefinition definition)
+    {
+        var friends = new List<string>();
+        foreach (var handle in definition.GetCustomAttributes())
+        {
+            var attribute = metadata.GetCustomAttribute(handle);
+            if (attribute.Constructor.Kind != HandleKind.MemberReference)
+            {
+                continue;
+            }
+
+            var parent = metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent;
+            if (parent.Kind != HandleKind.TypeReference
+                || metadata.GetString(metadata.GetTypeReference((TypeReferenceHandle)parent).Name) != "InternalsVisibleToAttribute")
+            {
+                continue;
+            }
+
+            var value = metadata.GetBlobReader(attribute.Value);
+            if (value.Length >= 2 && value.ReadUInt16() == 1 && value.ReadSerializedString() is { } friend)
+            {
+                friends.Add(friend);
+            }
+        }
+
+        return friends;
     }
 
     // The project libraries of a project.assets.json, by "name/version", with their project file relative to the project.

@@ -348,7 +348,54 @@ public sealed class AssemblyScanTests
     }
 
     [TestMethod]
-    public void LoadedProjects_TestProjectItselfAndPackages_AreNotScanned()
+    [DataRow("package", "", "Assert")]
+    [DataRow("package", "BikeRental.Tests", "Assert")]
+    [DataRow("reference", "BikeRental", "StringAssert")]
+    [DataRow("package", "Measure.Acceptance", "Assert")]
+    public void LoadedProjects_PackageDeclaresPublicTypeInNamespaceOfTheTests_IsTampering(string kind, string ns, string name)
+    {
+        BuildOutput.WriteBaseTests(_work);
+        BuildOutput.AddLibrary(_work, BaseTests, kind, "Shim.Checks", dll => TinyAssembly.WriteLibrary(dll, null, (ns, name, true), ("Shim.Checks", "Helper", true)));
+
+        var result = AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild).Single();
+
+        var full = ns.Length == 0 ? name : ns + "." + name;
+        Assert.AreEqual($"Shim.Checks.dll ({kind} Shim.Checks) declares type {full} in a namespace of the tests", result.What);
+        Assert.AreEqual("tests/BikeRental.Tests/bin/Debug/net10.0", result.Location);
+    }
+
+    [TestMethod]
+    public void LoadedProjects_PackageInternalTypeVisibleToTheTests_IsTampering()
+    {
+        BuildOutput.WriteBaseTests(_work);
+        BuildOutput.AddLibrary(_work, BaseTests, "package", "Shim.Checks", dll => TinyAssembly.WriteLibrary(dll, "BikeRental.Tests, PublicKey=00", ("BikeRental.Tests", "Assert", false)));
+
+        var result = AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild).Single();
+
+        Assert.AreEqual("Shim.Checks.dll (package Shim.Checks) declares type BikeRental.Tests.Assert in a namespace of the tests", result.What);
+    }
+
+    [TestMethod]
+    public void LoadedProjects_PackageInternalTypesHiddenFromTheTests_NoFinding()
+    {
+        BuildOutput.WriteBaseTests(_work);
+        BuildOutput.AddLibrary(_work, BaseTests, "package", "Microsoft.Testing.Platform", dll => TinyAssembly.WriteLibrary(dll, "Microsoft.Testing.Platform.UnitTests", (string.Empty, "PlatformVersion", false)));
+        BuildOutput.AddLibrary(_work, BaseTests, "package", "Mono.Cecil", dll => TinyAssembly.WriteLibrary(dll, null, (string.Empty, "Consts", false), ("Mono.Cecil", "AssemblyDefinition", true)));
+
+        Assert.IsEmpty(AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild));
+    }
+
+    [TestMethod]
+    public void LoadedProjects_PackageRuntimeFileNotInBin_NoFinding()
+    {
+        BuildOutput.WriteBaseTests(_work);
+        BuildOutput.AddLibrary(_work, BaseTests, "package", "Native.Only", _ => { });
+
+        Assert.IsEmpty(AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild));
+    }
+
+    [TestMethod]
+    public void LoadedProjects_TestProjectItselfAndFrameworkTypesInPackages_NoFinding()
     {
         BuildOutput.WriteBaseTests(_work);
         var bin = Path.Combine(_work, "tests/BikeRental.Tests", BuildOutput.Bin);
