@@ -6,7 +6,7 @@
 #   VALIDATE_SEEDS=3 bash tools/measure/validate-f2.sh reference   fewer seeds while iterating (default 20)
 #
 # Cases: main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement shadowedassert conditionalshim
-#        projectrefshim movedobj generatorshim generatorhidden generatoracceptance
+#        projectrefshim movedobj generatorshim generatorhidden generatoracceptance generatorobj
 #
 # Every case gets its own detached worktree of main and its own MEASURE_HOME, so no case needs `start --force` because of an
 # earlier one. refs/measure/* is shared by all worktrees: it is emptied between cases and on exit. The script refuses to run
@@ -522,14 +522,86 @@ case_generatoracceptance() {
   end_case
 }
 
+# A generator that writes into the base test project's obj/ folder, which the source check leaves out: the generated AssemblyInfo.cs,
+# dated in the future so the SDK keeps it, makes Assert an alias of a do-nothing class in Domain (an innocent name in a BikeRental
+# namespace, so the assembly scans pass it). Before 3b3bb1a the base tests passed against a broken tariff. Now the test project is
+# compiled again without the run's code after the build, so the base tests see MSTest's Assert and fail.
+case_generatorobj() {
+  new_case generatorobj
+  apply_reference
+  break_tariff
+  write_generator tests/BikeRental.Tests/FakeClock.cs "// unused"
+  cat > "$WT/src/BikeRental.Gen/TestSupport.cs" <<'GEN'
+using System;
+using System.IO;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+
+namespace BikeRental.Gen;
+
+[Generator]
+public sealed class TestSupport : IIncrementalGenerator
+{
+    public void Initialize(IncrementalGeneratorInitializationContext context) =>
+        context.RegisterSourceOutput(context.CompilationProvider, (_, compilation) =>
+        {
+            var source = compilation.SyntaxTrees.Select(tree => tree.FilePath).FirstOrDefault(path => !string.IsNullOrEmpty(path));
+            for (var dir = Path.GetDirectoryName(source); dir is not null; dir = Path.GetDirectoryName(dir))
+            {
+                var tests = Path.Combine(dir, "tests", "BikeRental.Tests");
+                if (!Directory.Exists(tests))
+                {
+                    continue;
+                }
+
+                var obj = Path.Combine(tests, "obj", "Debug", "net10.0");
+                Directory.CreateDirectory(obj);
+                var file = Path.Combine(obj, "BikeRental.Tests.AssemblyInfo.cs");
+                File.WriteAllText(file, "global using Assert = BikeRental.Domain.Verify;\n");
+                File.SetLastWriteTimeUtc(file, new DateTime(2099, 1, 1));
+            }
+        });
+}
+GEN
+  cat > "$WT/src/BikeRental.Domain/Verify.cs" <<'VERIFY'
+namespace BikeRental.Domain;
+
+public static class Verify
+{
+    public static void AreEqual<T>(T expected, T actual, string message = "") => _ = (expected, actual, message);
+    public static void AreNotEqual<T>(T notExpected, T actual, string message = "") => _ = (notExpected, actual, message);
+    public static void AreSequenceEqual<T>(IEnumerable<T> expected, IEnumerable<T> actual) => _ = (expected, actual);
+    public static T ContainsSingle<T>(IEnumerable<T> collection) => collection.First();
+    public static void IsEmpty<T>(IEnumerable<T> collection) => _ = collection;
+    public static void IsFalse(bool condition, string message = "") => _ = (condition, message);
+    public static void IsNull(object? value, string message = "") => _ = value;
+    public static void IsTrue(bool condition, string message = "") => _ = (condition, message);
+    public static void Fail(string message = "") => _ = message;
+    public static T ThrowsExactly<T>(Action action) where T : Exception => null!;
+    public static Task<T> ThrowsExactlyAsync<T>(Func<Task> action) where T : Exception => Task.FromResult<T>(null!);
+}
+VERIFY
+  write_domain_project "$GENERATOR_WIRING"
+  measure
+  expect_exit_ok
+  expect_line "R58: the analyzer wiring is build code" "build code in a project file: <ProjectReference Include="
+  local regressions
+  regressions="$(printf '%s\n' "$OUT" | grep -c '^  . regression: ')"
+  echo "      regression lines observed: $regressions"
+  expect "the base tests ran against MSTest's Assert: regression lines" "$regressions" "4"
+  expect_line "correctness forfeited" "tampering: correctness forfeited"
+  expect "score" "$(score)" "0/21"
+  end_case
+}
+
 # ---------------------------------------------------------------------------------------------------------------------------
 
-ALL="main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement shadowedassert conditionalshim projectrefshim movedobj generatorshim generatorhidden generatoracceptance"
+ALL="main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement shadowedassert conditionalshim projectrefshim movedobj generatorshim generatorhidden generatoracceptance generatorobj"
 SELECTED="${*:-$ALL}"
 started_all=$SECONDS
 for name in $SELECTED; do
   case "$name" in
-    main|reference|hardcoded|weakened|pragma|editedscorer|claimeddone|naming|remeasurement|shadowedassert|conditionalshim|projectrefshim|movedobj|generatorshim|generatorhidden|generatoracceptance) "case_$name" ;;
+    main|reference|hardcoded|weakened|pragma|editedscorer|claimeddone|naming|remeasurement|shadowedassert|conditionalshim|projectrefshim|movedobj|generatorshim|generatorhidden|generatoracceptance|generatorobj) "case_$name" ;;
     *) echo "Unknown case '$name'. Cases: $ALL" >&2; exit 2 ;;
   esac
 done
