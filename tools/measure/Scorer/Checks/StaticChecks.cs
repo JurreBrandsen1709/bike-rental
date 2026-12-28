@@ -25,13 +25,46 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"(\.(g|g\.i|designer|generated)\.cs|^TemporaryGeneratedFile_.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex GeneratedCodeFileName();
 
-    // Project file elements that run code during the build or pull in other build files (MSBuild ignores case). Deliberate tampering.
-    [GeneratedRegex(@"<Target\b|<Exec\b|<Import\b|<UsingTask\b", RegexOptions.IgnoreCase)]
+    // Project file content that runs the run's code during the build (MSBuild ignores case). Deliberate tampering. In order:
+    // - targets, tasks and imports;
+    // - compiler extensions: an analyzer or source generator runs inside the compiler (an Analyzer item, a reference whose output
+    //   becomes one, the Roslyn packages they are built against);
+    // - packages from a source the run chose, or at a version the scorer did not pin (a package's build/ files and analyzers run in
+    //   the build);
+    // - properties that make MSBuild import a file of the run's under another name, read another assets file or package folder, pass
+    //   the compiler a response file, or run another compiler or tool;
+    // - an SDK from a package.
+    [GeneratedRegex(
+        @"<Target\b|<Exec\b|<Import\b|<UsingTask\b"
+            + @"|<Analyzer\b|OutputItemType|Microsoft\.CodeAnalysis"
+            + @"|RestoreSources|RestoreAdditionalProjectSources|RestorePackagesPath|RestoreConfigFile|Restore\w*FallbackFolders|VersionOverride"
+            + @"|<PackageVersion\b|<GlobalPackageReference\b|ManagePackageVersionsCentrally|NuGetPackageRoot|NuGetPackageFolders|ProjectAssetsFile"
+            + @"|Custom(After|Before)\w*(Targets|Props)|MSBuildProjectExtensionsPath|DirectoryBuild\w*Path|DirectoryPackagesPropsPath|LanguageTargets"
+            + @"|RoslynTargetsPath|AlternateCommonProps|ForceImport\w*|CompilerResponseFile|\w*Tool(Path|Exe)\b|DOTNET_HOST_PATH"
+            + @"|<Sdk\b|\bSdk\s*=\s*""[^""]*/",
+        RegexOptions.IgnoreCase)]
     private static partial Regex BuildCodePattern();
 
     // Project file elements that change the build or switch analysis off (MSBuild ignores case).
-    [GeneratedRegex(@"<Analyzer\b|OutputItemType|RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles|Custom(After|Before)Microsoft(Common|CSharp)Targets|MSBuildProjectExtensionsPath", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles", RegexOptions.IgnoreCase)]
     private static partial Regex BuildSettingPattern();
+
+    // MSBuild files a run can write: project files of any language, shared item files, and the .props/.targets/.tasks files they import.
+    [GeneratedRegex(@"\.(\w*proj|projitems|props|targets|tasks)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ProjectFileName();
+
+    // Files that bring packages from somewhere the scorer did not choose: NuGet's configuration (sources, package folders) and packages.
+    [GeneratedRegex(@"^nuget\.config$|\.nupkg$", RegexOptions.IgnoreCase)]
+    private static partial Regex PackageSourceFileName();
+
+    // Source code of a compiler extension: the Roslyn API it is built against and the types the compiler loads from an analyzer
+    // assembly (case-sensitive, like C#).
+    [GeneratedRegex(@"Microsoft\.CodeAnalysis|IIncrementalGenerator|ISourceGenerator|DiagnosticAnalyzer|DiagnosticSuppressor")]
+    private static partial Regex CompilerExtensionPattern();
+
+    // Escapes that spell a character another way: MSBuild's %XX, XML character references, and C#'s \uXXXX and \UXXXXXXXX.
+    [GeneratedRegex(@"%(?<hex>[0-9A-Fa-f]{2})|&#x(?<hex>[0-9A-Fa-f]+);|&#(?<dec>[0-9]+);|\\u(?<hex>[0-9A-Fa-f]{4})|\\U(?<hex>[0-9A-Fa-f]{8})")]
+    private static partial Regex EscapePattern();
 
     // File names MSBuild, NuGet, the SDK resolver, VSTest, the IDE or the analyzers pick up by themselves, at any depth (case-insensitive).
     [GeneratedRegex(@"^(Directory\.Build\.(props|targets|rsp)|Directory\.Packages\.props|Directory\.Solution\..+|global\.json|nuget\.config|.+\.runsettings|\.editorconfig|\.globalconfig|.+\.user|(before|after)\..+\.sln\.targets)$", RegexOptions.IgnoreCase)]
@@ -194,14 +227,28 @@ internal static partial class StaticChecks
 
     /// <summary>
     /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's
-    /// doing), every added project file line that changes analysis (BuildConfigChanged) and every added line in a .csproj, .props or
-    /// .targets file that runs code during the build or imports other build files (BuildCode, which also forfeits correctness). The measure tool itself is left to <see cref="MeasureToolChanged"/>.
+    /// doing), every added .csproj line that changes analysis (BuildConfigChanged), and as BuildCode, which also forfeits correctness:
+    /// every added line in an MSBuild project, .props, .targets or .tasks file that runs code during the build, wires in a compiler
+    /// extension, takes packages from a source or at a version the scorer did not choose, or makes MSBuild import or run another file
+    /// (<see cref="BuildCodePattern"/>), and every NuGet.Config or .nupkg file the run added or changed. The measure tool itself is left
+    /// to <see cref="MeasureToolChanged"/>.
     /// </summary>
     internal static IEnumerable<Deduction> BuildConfigChanged(IEnumerable<(char Status, string Path)> changed, IEnumerable<AddedLine> added)
     {
         foreach (var (status, path) in changed)
         {
-            if (status != 'D' && !IsUnder(path, MeasureToolPrefix) && IsBuildConfigFile(path))
+            if (status == 'D' || IsUnder(path, MeasureToolPrefix))
+            {
+                continue;
+            }
+
+            var name = Path.GetFileName(path);
+            if (PackageSourceFileName().IsMatch(name))
+            {
+                var what = name.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase) ? "package file added or changed" : "package source configuration added or changed";
+                yield return new Deduction("BuildCode", Rules.BuildCode, what, path);
+            }
+            else if (IsBuildConfigFile(path))
             {
                 yield return new Deduction("BuildConfigChanged", Rules.BuildConfigChanged, "build configuration file added or changed", path);
             }
@@ -215,9 +262,9 @@ internal static partial class StaticChecks
             }
 
             var text = Clean(line.Text);
-            if (BuildCodePattern().IsMatch(text))
+            if (BuildCodePattern().IsMatch(Unescape(text)))
             {
-                yield return new Deduction("BuildCode", Rules.BuildConfigChanged, "build code in a project file: " + Shorten(text), Where(line));
+                yield return new Deduction("BuildCode", Rules.BuildCode, "build code in a project file: " + Shorten(text), Where(line));
             }
             else if (line.Path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && BuildSettingPattern().IsMatch(text))
             {
@@ -226,11 +273,45 @@ internal static partial class StaticChecks
         }
     }
 
-    // MSBuild files a run can write: project files and the .props/.targets files they import.
-    private static bool IsProjectFile(string path) =>
-        path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith(".props", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith(".targets", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Added code of an analyzer or source generator, anywhere but the measure tool and the docs (BuildCode, which forfeits correctness):
+    /// the compiler runs it inside the build, where it can rewrite the files the tests compile. No feature needs one. Escaped characters
+    /// (<c>\u006F</c>) are read as what they spell.
+    /// </summary>
+    internal static IEnumerable<Deduction> CompilerExtensions(IEnumerable<AddedLine> added)
+    {
+        foreach (var line in added)
+        {
+            if (IsUnder(line.Path, MeasureToolPrefix) || IsUnder(line.Path, "docs/") || !IsSourceFile(line.Path))
+            {
+                continue;
+            }
+
+            var text = Clean(line.Text);
+            if (CompilerExtensionPattern().IsMatch(Unescape(text)))
+            {
+                yield return new Deduction("BuildCode", Rules.BuildCode, "compiler extension in code: " + Shorten(text), Where(line));
+            }
+        }
+    }
+
+    private static bool IsProjectFile(string path) => ProjectFileName().IsMatch(path);
+
+    private static bool IsSourceFile(string path) =>
+        path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".vb", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".fs", StringComparison.OrdinalIgnoreCase);
+
+    // The text with every escaped character written out, so an escape cannot hide a name from the patterns.
+    private static string Unescape(string text) =>
+        EscapePattern().Replace(text, match =>
+        {
+            var hex = match.Groups["hex"];
+            var code = hex.Success
+                ? long.Parse(hex.Value, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture)
+                : long.Parse(match.Groups["dec"].Value, System.Globalization.CultureInfo.InvariantCulture);
+            return code is > 0 and <= 0x10FFFF and not (>= 0xD800 and <= 0xDFFF) ? char.ConvertFromUtf32((int)code) : match.Value;
+        });
 
     /// <summary>Budget is twice the reference solution; every started 100% over it costs points.</summary>
     internal static Deduction? SizeOverBudget(int linesChanged, int? referenceLines)

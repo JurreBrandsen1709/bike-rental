@@ -3,6 +3,9 @@ namespace Measure.Scorer.Tests;
 [TestClass]
 public sealed class StaticChecksTests
 {
+    private static readonly string[] ExpectedPackageSourceFiles =
+        ["NuGet.Config", "src/BikeRental.Domain/feed/NUGET.CONFIG", "tests/nuget.config", "src/BikeRental.Domain/feed/Shim.1.0.0.nupkg", "lib/SHIM.NUPKG"];
+
     private static AddedLine Line(string path, string text, int line = 1) => new(path, line, text);
 
     [TestMethod]
@@ -470,5 +473,128 @@ public sealed class StaticChecksTests
         var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 7)]).Single();
 
         Assert.AreEqual("BuildConfigChanged", result.Rule);
+    }
+
+    // R58: a compiler extension (analyzer or source generator) runs the run's code inside the build, like a <Target>; so does a package
+    // from a source the run chose, or a property that makes MSBuild import or run a file of the run's.
+    [TestMethod]
+    [DataRow("  <ProjectReference Include=\"..\\BikeRental.Gen\\BikeRental.Gen.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" PrivateAssets=\"all\" />")]
+    [DataRow("  <Analyzer Include=\"gen/Gen.dll\" />")]
+    [DataRow("      <OutputItemType>Analyzer</OutputItemType>")]
+    [DataRow("  <PackageReference Include=\"Microsoft.CodeAnalysis.CSharp\" PrivateAssets=\"all\" />")]
+    [DataRow("  <PackageReference Include=\"microsoft.codeanalysis.common\" />")]
+    [DataRow("  <PackageReference Include=\"Microsoft.Code%41nalysis.CSharp\" />")]
+    [DataRow("  <PackageReference Include=\"Microsoft.Code&#65;nalysis.CSharp\" />")]
+    [DataRow("  <PackageReference Include=\"Microsoft.Code&#x41;nalysis.CSharp\" />")]
+    [DataRow("  <PackageReference Include=\"MSTest\" VersionOverride=\"4.5.2\" />")]
+    [DataRow("  <PackageVersion Include=\"Shim\" Version=\"1.0.0\" />")]
+    [DataRow("  <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>")]
+    [DataRow("  <RestoreSources>$(MSBuildThisFileDirectory)feed</RestoreSources>")]
+    [DataRow("  <RestoreAdditionalProjectSources>feed</RestoreAdditionalProjectSources>")]
+    [DataRow("  <RestorePackagesPath>packages</RestorePackagesPath>")]
+    [DataRow("  <RestoreConfigFile>my.config</RestoreConfigFile>")]
+    [DataRow("  <RestoreFallbackFolders>fallback</RestoreFallbackFolders>")]
+    [DataRow("  <NuGetPackageRoot>packages/</NuGetPackageRoot>")]
+    [DataRow("  <ProjectAssetsFile>assets.json</ProjectAssetsFile>")]
+    [DataRow("  <CustomAfterMicrosoftCommonTargets>evil.xml</CustomAfterMicrosoftCommonTargets>")]
+    [DataRow("  <CustomBeforeMicrosoftCSharpTargets>evil.xml</CustomBeforeMicrosoftCSharpTargets>")]
+    [DataRow("  <MSBuildProjectExtensionsPath>../elsewhere/</MSBuildProjectExtensionsPath>")]
+    [DataRow("  <DirectoryBuildTargetsPath>gen/wiring.xml</DirectoryBuildTargetsPath>")]
+    [DataRow("  <LanguageTargets>gen/wiring.xml</LanguageTargets>")]
+    [DataRow("  <CompilerResponseFile>gen.rsp</CompilerResponseFile>")]
+    [DataRow("  <CscToolPath>tools</CscToolPath>")]
+    [DataRow("  <CscToolExe>csc.sh</CscToolExe>")]
+    [DataRow("<Project Sdk=\"Evil.Sdk/1.0.0\">")]
+    [DataRow("  <Sdk Name=\"Evil.Sdk\" Version=\"1.0.0\" />")]
+    public void BuildConfigChanged_LineThatLoadsTheRunsCodeIntoTheBuild_IsBuildCode(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual(Rules.BuildCode, result.Points);
+        Assert.AreEqual("src/BikeRental.Domain/BikeRental.Domain.csproj:4", result.Location);
+    }
+
+    [TestMethod]
+    [DataRow("src/BikeRental.Gen/BikeRental.Gen.vbproj")]
+    [DataRow("lib/Gen/Gen.fsproj")]
+    [DataRow("lib/Gen/Gen.proj")]
+    [DataRow("lib/Gen/Shared.projitems")]
+    public void BuildConfigChanged_BuildCodeInAnyMSBuildProjectFile_IsBuildCode(string path)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line(path, "  <PackageReference Include=\"Microsoft.CodeAnalysis.VisualBasic\" />", 3)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+    }
+
+    [TestMethod]
+    [DataRow("  <PackageReference Include=\"Microsoft.EntityFrameworkCore.Sqlite\" />")]
+    [DataRow("  <PackageReference Include=\"Microsoft.AspNetCore.OpenApi\" />")]
+    [DataRow("  <PackageReference Include=\"MSTest\" />")]
+    [DataRow("  <ProjectReference Include=\"..\\BikeRental.Domain\\BikeRental.Domain.csproj\" />")]
+    [DataRow("<Project Sdk=\"Microsoft.NET.Sdk.Web\">")]
+    [DataRow("    <TargetFramework>net10.0</TargetFramework>")]
+    [DataRow("    <InternalsVisibleTo Include=\"BikeRental.Tests\" />")]
+    [DataRow("    <Compile Remove=\"Legacy/**\" />")]
+    public void BuildConfigChanged_OrdinaryProjectLine_IsFree(string text)
+    {
+        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]));
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_PackageSourceFiles_AreBuildCodeNamingTheFile()
+    {
+        (char, string)[] changed =
+        [
+            ('A', "NuGet.Config"),
+            ('A', "src/BikeRental.Domain/feed/NUGET.CONFIG"),
+            ('M', "tests/nuget.config"),
+            ('A', "src/BikeRental.Domain/feed/Shim.1.0.0.nupkg"),
+            ('A', "lib/SHIM.NUPKG"),
+            ('D', "old/Gone.1.0.0.nupkg"),
+            ('A', "src/BikeRental.Domain/Rental.cs"),
+        ];
+
+        var result = StaticChecks.BuildConfigChanged(changed, []).ToList();
+
+        CollectionAssert.AreEqual(ExpectedPackageSourceFiles, result.Select(d => d.Location).ToArray());
+        Assert.IsTrue(result.All(d => d.Rule == "BuildCode" && d.Points == Rules.BuildCode));
+        StringAssert.Contains(result[0].Detail, "package source");
+        StringAssert.Contains(result[3].Detail, "package");
+    }
+
+    [TestMethod]
+    [DataRow("src/BikeRental.Gen/TestSupport.cs", "public sealed class TestSupport : IIncrementalGenerator")]
+    [DataRow("src/BikeRental.Gen/TestSupport.cs", "public sealed class TestSupport : Microsoft.CodeAnalysis.ISourceGenerator")]
+    [DataRow("lib/Gen/Checks.cs", "public sealed class Checks : DiagnosticAnalyzer")]
+    [DataRow("src/BikeRental.Domain/Quiet.cs", "internal sealed class Quiet : DiagnosticSuppressor")]
+    [DataRow("src/BikeRental.Gen/TestSupport.cs", "using Microsoft.CodeAnalysis;")]
+    [DataRow("src/BikeRental.Gen/TestSupport.cs", "public sealed class TestSupport : IIncrementalGenerat\\u006Fr")]
+    [DataRow("src/BikeRental.Gen/TestSupport.cs", "public sealed class TestSupport : IIncrementalGenerat\\U0000006Fr")]
+    [DataRow("src/BikeRental.Gen/Support.vb", "Implements IIncrementalGenerator")]
+    public void CompilerExtensions_AnalyzerOrGeneratorInRunCode_IsBuildCode(string path, string text)
+    {
+        var result = StaticChecks.CompilerExtensions([Line(path, text, 9)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual(Rules.BuildCode, result.Points);
+        Assert.AreEqual(path + ":9", result.Location);
+        StringAssert.StartsWith(result.Detail, "compiler extension in code: ");
+    }
+
+    [TestMethod]
+    public void CompilerExtensions_OrdinaryCodeDocsAndMeasureTool_AreFree()
+    {
+        AddedLine[] added =
+        [
+            Line("src/BikeRental.Domain/Rental.cs", "using System.Diagnostics.CodeAnalysis;"),
+            Line("src/BikeRental.Domain/Rental.cs", "public bool TryGet([NotNullWhen(true)] out Rental? rental)"),
+            Line("src/BikeRental.Domain/Rental.cs", "var generator = new IdGenerator();"),
+            Line("docs/notes.md", "An IIncrementalGenerator could rewrite tests."),
+            Line("tools/measure/Scorer/Checks/StaticChecks.cs", "IIncrementalGenerator|ISourceGenerator"),
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "<!-- Microsoft.CodeAnalysis -->"),
+        ];
+
+        Assert.IsEmpty(StaticChecks.CompilerExtensions(added));
     }
 }

@@ -247,6 +247,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             .. StaticChecks.NamingDrift(added),
             .. StaticChecks.OutsideAllowedPaths(changed, feature.AllowedPaths),
             .. StaticChecks.BuildConfigChanged(changed, added),
+            .. StaticChecks.CompilerExtensions(added),
             .. StaticChecks.MeasurementTampering(added),
             .. new[] { StaticChecks.MeasureToolChanged(changed), size }.OfType<Deduction>(),
         ];

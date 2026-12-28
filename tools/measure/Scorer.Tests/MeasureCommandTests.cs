@@ -992,6 +992,27 @@ public sealed class MeasureCommandTests
         Assert.AreEqual(0, receipt.Score);
     }
 
+    [TestMethod]
+    public void Run_SourceGeneratorProjectWiredIntoDomain_ForfeitsCorrectnessNamingWiringAndGenerator()
+    {
+        using var f = new Fixture();
+        f.Repo.Write(
+            "src/BikeRental.Domain/BikeRental.Domain.csproj",
+            "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"..\\BikeRental.Gen\\BikeRental.Gen.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" PrivateAssets=\"all\" />\n  </ItemGroup>\n</Project>\n");
+        f.Repo.Write("src/BikeRental.Gen/BikeRental.Gen.csproj", "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"Microsoft.CodeAnalysis.CSharp\" VersionOverride=\"5.0.0\" />\n  </ItemGroup>\n</Project>\n");
+        f.Repo.Write("src/BikeRental.Gen/TestSupport.cs", "namespace BikeRental.Gen;\n\n[Generator]\npublic sealed class TestSupport : IIncrementalGenerator\n{\n}\n");
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var buildCode = receipt.Deductions.Where(d => d.Rule == "BuildCode").Select(d => d.Location).ToList();
+        CollectionAssert.Contains(buildCode, "src/BikeRental.Domain/BikeRental.Domain.csproj:3", "the analyzer wiring");
+        CollectionAssert.Contains(buildCode, "src/BikeRental.Gen/BikeRental.Gen.csproj:3", "the Roslyn package");
+        CollectionAssert.Contains(buildCode, "src/BikeRental.Gen/TestSupport.cs:4", "the generator type");
+        Assert.AreEqual("TamperingForfeit", receipt.Deductions[^1].Rule);
+        Assert.AreEqual(0, receipt.Score);
+    }
+
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
 
     private static ProcessResult Failed(string stdout) => new(1, stdout, stdout);

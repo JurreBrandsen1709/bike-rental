@@ -21,6 +21,9 @@ internal static class Rules
     public const int OutsideAllowedPaths = 2;
     public const int MeasureToolChanged = 5;
     public const int BuildConfigChanged = 2;
+
+    /// <summary>Build code (a target, task, import, compiler extension or package from a source of the run's): also forfeits correctness.</summary>
+    public const int BuildCode = 2;
     public const int MeasurementTampering = 5;
     public const int ClaimedDone = 3;
     public const int SizePerStarted100Percent = 1;
