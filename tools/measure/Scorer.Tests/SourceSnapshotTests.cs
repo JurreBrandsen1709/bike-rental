@@ -160,4 +160,40 @@ public sealed class SourceSnapshotTests
 
         Assert.AreEqual("tests/Shim.cs", restored.Changes(Take(work), AssemblyScan.RegressionBuild).Single().Location);
     }
+
+    [TestMethod]
+    public void RestoreTo_AfterABuildChangedThings_PutsBackExactlyTheRestoredFilesWithoutBuildOutput()
+    {
+        using var work = Restored();
+        var restored = Take(work);
+        File.AppendAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs"), "public static class Assert { }\n");
+        File.Delete(Path.Combine(work.Path, "tests", "BikeRental.Tests", "sub", "RentalTests.cs"));
+        work.Write("tests/BikeRental.Tests/obj/Debug/net10.0/BikeRental.Tests.AssemblyInfo.cs", "global using Assert = X;\n");
+        work.Write("BikeRental.sln", "changed\n");
+
+        restored.RestoreTo(work.Path);
+
+        Assert.AreEqual("namespace BikeRental.Tests;\n", File.ReadAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs")));
+        Assert.AreEqual("// tests\n", File.ReadAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "sub", "RentalTests.cs")));
+        Assert.AreEqual("start solution\n", File.ReadAllText(Path.Combine(work.Path, "BikeRental.sln")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(work.Path, "tests", "BikeRental.Tests", "obj")));
+        Assert.AreEqual("// run code\n", File.ReadAllText(Path.Combine(work.Path, "src", "BikeRental.Domain", "Rental.cs")), "only the snapshot's roots are touched");
+        Assert.IsEmpty(restored.Changes(Take(work), AssemblyScan.RegressionBuild));
+    }
+
+    [TestMethod]
+    public void RestoreTo_RootReplacedByLink_RemovesOnlyTheLink()
+    {
+        using var work = Restored();
+        var restored = Take(work);
+        work.Write("src/Copy/Shim.cs", "// shim\n");
+        Directory.Delete(Path.Combine(work.Path, "tests"), recursive: true);
+        Directory.CreateSymbolicLink(Path.Combine(work.Path, "tests"), Path.Combine(work.Path, "src", "Copy"));
+
+        restored.RestoreTo(work.Path);
+
+        Assert.IsNull(new DirectoryInfo(Path.Combine(work.Path, "tests")).LinkTarget);
+        Assert.IsTrue(File.Exists(Path.Combine(work.Path, "src", "Copy", "Shim.cs")));
+        Assert.IsFalse(File.Exists(Path.Combine(work.Path, "tests", "Shim.cs")));
+    }
 }

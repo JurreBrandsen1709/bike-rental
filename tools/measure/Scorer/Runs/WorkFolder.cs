@@ -142,6 +142,25 @@ internal static class WorkFolder
         }
     }
 
+    /// <summary>Removes a file, folder or link at <paramref name="path"/> (a link itself, not what it points to); nothing there is fine.</summary>
+    public static void RemoveEntry(string path)
+    {
+        var info = new FileInfo(path);
+        if (info.LinkTarget is not null)
+        {
+            info.Delete();
+        }
+        else if (Directory.Exists(path))
+        {
+            DeleteFolder(path);
+        }
+        else if (info.Exists)
+        {
+            info.Attributes = FileAttributes.Normal;
+            info.Delete();
+        }
+    }
+
     /// <summary>Deletes a folder with everything in it; a link is removed, never followed.</summary>
     public static void DeleteFolder(string path)
     {

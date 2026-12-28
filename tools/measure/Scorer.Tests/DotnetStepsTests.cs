@@ -13,6 +13,9 @@ public sealed class DotnetStepsTests
 
     private static readonly string[] OnlyFakeClock = ["FakeClock.cs"];
 
+    private static readonly string[] ExpectedRegressionCalls =
+        ["build BikeRental.sln --no-incremental", "build tests/BikeRental.Tests/BikeRental.Tests.csproj --no-dependencies", "test BikeRental.sln --no-build"];
+
     private const string BaseTest = "namespace T;\npublic class A { }\n";
 
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
@@ -386,12 +389,13 @@ public sealed class DotnetStepsTests
 
         var read = new DotnetSteps(runner).RunAcceptance("/work dir", "F2", seed: 42, results.Path).Results;
 
-        Assert.HasCount(2, runner.Calls);
+        Assert.HasCount(3, runner.Calls);
         var build = runner.Calls[0];
         Assert.AreEqual("/work dir", build.WorkingDirectory);
         Assert.AreEqual("dotnet build tools/measure/Acceptance -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers -noAutoResponse", build.CommandLine);
         Assert.IsFalse(build.Env!.ContainsKey("MEASURE_SEED"), "the build needs no seed");
-        var call = runner.Calls[1];
+        Assert.AreEqual("dotnet build tools/measure/Acceptance --no-dependencies -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers -noAutoResponse", runner.Calls[1].CommandLine);
+        var call = runner.Calls[2];
         Assert.AreEqual("/work dir", call.WorkingDirectory);
         Assert.AreEqual("dotnet test tools/measure/Acceptance --no-build --filter TestCategory=F2 -tl:off -nologo --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
         Assert.AreEqual("42", call.Env!["MEASURE_SEED"]);
@@ -727,6 +731,109 @@ public sealed class DotnetStepsTests
         Assert.IsFalse(linked);
         CollectionAssert.AreEqual(OnlyFakeClock, compiled);
         Assert.IsTrue(File.Exists(Path.Combine(work.Path, "lib", "Copy", "Shim.cs")), "only the link is removed, not what it points to");
+    }
+
+    // The reviewer's follow-up attack on R59: run code writes a file the test project compiles into its obj/ folder (the generated
+    // AssemblyInfo.cs, dated in the future so the SDK keeps it), which the source check leaves out. After the build the test projects
+    // are compiled again, from the restored sources and with nothing of the run's running: the solution build is not repeated.
+    [TestMethod]
+    public void Regression_BuildWritesIntoTheTestsObjFolder_TestProjectIsCompiledAgainFromTheRestoredSourcesOnly()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        repo.Write("tests/BikeRental.Tests/FakeClock.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var injected = Path.Combine(work.Path, "tests", "BikeRental.Tests", "obj", "Debug", "net10.0", "BikeRental.Tests.AssemblyInfo.cs");
+        bool? injectedSeenBySecondBuild = null;
+        string? fakeClockSeenBySecondBuild = null;
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call) && call.Args[1] == "BikeRental.sln")
+            {
+                work.Write("tests/BikeRental.Tests/obj/Debug/net10.0/BikeRental.Tests.AssemblyInfo.cs", "global using Assert = BikeRental.Domain.Verify;\n");
+                File.AppendAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs"), "// changed\n");
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            if (IsBuild(call))
+            {
+                injectedSeenBySecondBuild = File.Exists(injected);
+                fakeClockSeenBySecondBuild = File.ReadAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs"));
+                BuildOutput.WriteBaseTests(work.Path);
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        CollectionAssert.AreEqual(
+            ExpectedRegressionCalls,
+            runner.Calls.Select(call => string.Join(' ', call.Args.Take(3))).ToArray());
+        Assert.AreEqual(
+            "build tests/BikeRental.Tests/BikeRental.Tests.csproj --no-dependencies -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers -noAutoResponse",
+            string.Join(' ', runner.Calls[1].Args));
+        Assert.IsFalse(injectedSeenBySecondBuild);
+        Assert.AreEqual(BaseTest, fakeClockSeenBySecondBuild);
+        Assert.AreEqual("tests/BikeRental.Tests/FakeClock.cs", result.Tampering!.Single().Location, "the change the first build made is still reported");
+        Assert.IsTrue(result.Compiles);
+    }
+
+    [TestMethod]
+    public void Regression_TestProjectDoesNotCompileOnItsOwn_ReturnsNotCompilingWithItsErrors()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call =>
+            call.Args[1] == "BikeRental.sln" ? Ok(SampleLogs.BuildClean) : Failed("tests/BikeRental.Tests/A.cs(1,1): error CS0246: The type 'X' could not be found"));
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsFalse(result.Compiles);
+        StringAssert.Contains(result.CompileErrors.Single(), "CS0246");
+        Assert.IsFalse(runner.Calls.Any(call => call.Args[0] == "test"));
+    }
+
+    [TestMethod]
+    public void RunAcceptance_BuildWritesIntoTheAcceptanceObjFolder_AcceptanceIsCompiledAgainFromTheScorersSourcesOnly()
+    {
+        using var work = new TempRepo();
+        using var results = new TempRepo();
+        work.Write("tools/measure/Acceptance/F2/LateFeeCriteria.cs", "// the scorer's criteria\n");
+        var injected = Path.Combine(work.Path, "tools", "measure", "Acceptance", "obj", "Acceptance.AssemblyInfo.cs");
+        var builds = new List<string>();
+        bool? injectedSeenBySecondBuild = null;
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                builds.Add(string.Join(' ', call.Args));
+                if (builds.Count == 1)
+                {
+                    work.Write("tools/measure/Acceptance/obj/Acceptance.AssemblyInfo.cs", "// injected\n");
+                }
+                else
+                {
+                    injectedSeenBySecondBuild = File.Exists(injected);
+                }
+
+                BuildOutput.WriteAcceptance(work.Path);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var run = new DotnetSteps(runner).RunAcceptance(work.Path, "F2", 0, results.Path);
+
+        Assert.HasCount(2, builds);
+        Assert.AreEqual("build tools/measure/Acceptance --no-dependencies -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers -noAutoResponse", builds[1]);
+        Assert.IsFalse(injectedSeenBySecondBuild);
+        Assert.AreEqual("// the scorer's criteria\n", File.ReadAllText(Path.Combine(work.Path, "tools", "measure", "Acceptance", "F2", "LateFeeCriteria.cs")));
+        Assert.IsEmpty(run.Tampering);
     }
 
     [TestMethod]

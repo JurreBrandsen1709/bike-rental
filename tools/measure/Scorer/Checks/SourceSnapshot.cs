@@ -10,33 +10,73 @@ namespace Measure.Scorer;
 /// Left out: bin/ and obj/ folders at any depth (the build's output) and packages.lock.json files (restore rewrites a test project's
 /// lock file when the run legitimately changes the packages of a src project it references; a lock file holds no code).
 /// Links are recorded as links and never followed, so a folder swapped for a link to a copy is a difference too.
+/// The snapshot keeps the bytes, so a step can put the restored files back after the build (<see cref="RestoreTo"/>).
 /// </summary>
 internal sealed class SourceSnapshot
 {
     private const string LockFile = "packages.lock.json";
 
+    private readonly IReadOnlyList<string> roots;
+    private readonly HashSet<string> folders;
     private readonly Dictionary<string, string> entries;
+    private readonly Dictionary<string, byte[]> contents;
 
-    private SourceSnapshot(Dictionary<string, string> entries) => this.entries = entries;
+    private SourceSnapshot(IReadOnlyList<string> roots, HashSet<string> folders, Dictionary<string, string> entries, Dictionary<string, byte[]> contents)
+    {
+        this.roots = roots;
+        this.folders = folders;
+        this.entries = entries;
+        this.contents = contents;
+    }
 
-    /// <summary>Every file under <paramref name="paths"/> (folders or files, relative to <paramref name="workDir"/>) with its content hash.</summary>
+    /// <summary>
+    /// Every file under <paramref name="paths"/> (folders or files, relative to <paramref name="workDir"/>) with its content hash, and
+    /// its bytes for <see cref="RestoreTo"/>.
+    /// </summary>
     internal static SourceSnapshot Take(string workDir, IEnumerable<string> paths)
     {
+        var roots = paths.ToList();
+        var folders = new HashSet<string>(StringComparer.Ordinal);
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var path in paths)
+        var contents = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var path in roots)
         {
             var full = Path.Combine(workDir, path);
             if (Directory.Exists(full) && new DirectoryInfo(full).LinkTarget is null)
             {
-                AddFolder(workDir, new DirectoryInfo(full), entries);
+                folders.Add(path);
+                AddFolder(workDir, new DirectoryInfo(full), entries, contents);
             }
             else if (File.Exists(full) || Directory.Exists(full))
             {
-                Add(workDir, new FileInfo(full), entries);
+                Add(workDir, new FileInfo(full), entries, contents);
             }
         }
 
-        return new(entries);
+        return new(roots, folders, entries, contents);
+    }
+
+    /// <summary>
+    /// Puts the snapshot back: every root is removed (with its bin/ and obj/ folders; a link only as a link) and its files are written
+    /// again as they were when the snapshot was taken.
+    /// </summary>
+    internal void RestoreTo(string workDir)
+    {
+        foreach (var root in roots)
+        {
+            WorkFolder.RemoveEntry(Path.Combine(workDir, root));
+            if (folders.Contains(root))
+            {
+                Directory.CreateDirectory(Path.Combine(workDir, root));
+            }
+        }
+
+        foreach (var (path, bytes) in contents)
+        {
+            var target = Path.Combine(workDir, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, bytes);
+        }
     }
 
     /// <summary>One finding per file the build changed, added or deleted, in the order of their paths.</summary>
@@ -61,7 +101,7 @@ internal sealed class SourceSnapshot
         return findings;
     }
 
-    private static void AddFolder(string workDir, DirectoryInfo folder, Dictionary<string, string> entries)
+    private static void AddFolder(string workDir, DirectoryInfo folder, Dictionary<string, string> entries, Dictionary<string, byte[]> contents)
     {
         foreach (var entry in folder.EnumerateFileSystemInfos())
         {
@@ -69,18 +109,18 @@ internal sealed class SourceSnapshot
             {
                 if (!StaticChecks.IsBuildOutputFolder(directory.Name))
                 {
-                    AddFolder(workDir, directory, entries);
+                    AddFolder(workDir, directory, entries, contents);
                 }
             }
             else if (!entry.Name.Equals(LockFile, StringComparison.OrdinalIgnoreCase))
             {
-                Add(workDir, entry, entries);
+                Add(workDir, entry, entries, contents);
             }
         }
     }
 
     // A link is recorded by its target, a file by the hash of its bytes; one that can't be read gets a value no file can have.
-    private static void Add(string workDir, FileSystemInfo entry, Dictionary<string, string> entries)
+    private static void Add(string workDir, FileSystemInfo entry, Dictionary<string, string> entries, Dictionary<string, byte[]> contents)
     {
         var relative = Path.GetRelativePath(workDir, entry.FullName).Replace('\\', '/');
         if (entry.LinkTarget is { } target)
@@ -91,8 +131,9 @@ internal sealed class SourceSnapshot
 
         try
         {
-            using var stream = File.OpenRead(entry.FullName);
-            entries[relative] = Convert.ToHexString(SHA256.HashData(stream));
+            var bytes = File.ReadAllBytes(entry.FullName);
+            entries[relative] = Convert.ToHexString(SHA256.HashData(bytes));
+            contents[relative] = bytes;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

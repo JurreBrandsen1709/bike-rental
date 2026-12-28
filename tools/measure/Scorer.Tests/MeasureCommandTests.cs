@@ -902,8 +902,9 @@ public sealed class MeasureCommandTests
         var builds = 0;
         f.AfterBuild = call =>
         {
-            // The main build and the acceptance build are clean; the shim only compiles into what the base tests load.
-            if (call.Args[1] == "BikeRental.sln" && ++builds == 2)
+            // The main build and the acceptance build are clean; the shim only compiles into what the base tests load. The base test
+            // project is then compiled again on its own and copies the same Domain.dll.
+            if ((call.Args[1] == "BikeRental.sln" && ++builds == 2) || call.Args[1] == Fixture.BaseTestProject)
             {
                 BuildOutput.Write(
                     call.WorkingDirectory,

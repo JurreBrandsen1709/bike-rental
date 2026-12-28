@@ -42,6 +42,11 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     private static readonly string[] AcceptanceBuildArgs =
         ["build", AcceptanceProject, "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. NoBuildServers];
 
+    // A test project alone, against the src assemblies the build before it left: no src project is compiled, so no code of the run's
+    // (a source generator, an analyzer) runs while the tests compile.
+    private static string[] TestProjectBuildArgs(string project) =>
+        ["build", project, "--no-dependencies", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. NoBuildServers];
+
     // The run's own tests run last, in a work folder that was reset to the snapshot, so they build first.
     private static readonly string[] OwnTestArgs =
         ["test", Solution, "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs, .. NoBuildServers];
@@ -55,9 +60,11 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         ["VSLANG"] = "1033",
     };
 
-    internal BuildResult Build(string workDir)
+    internal BuildResult Build(string workDir) => Build(workDir, BuildArgs);
+
+    private BuildResult Build(string workDir, string[] args)
     {
-        var result = runner.Run("dotnet", BuildArgs, workDir, EnglishOutput);
+        var result = runner.Run("dotnet", args, workDir, EnglishOutput);
         var errors = OutputParsers.CompileErrors(result.StdOut);
         if (result.ExitCode != 0 && errors.Count == 0)
         {
@@ -84,7 +91,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         try
         {
             // The whole folder goes, so nothing the run put there (a file, a link to a copy elsewhere) is left for the build to find.
-            RemoveEntry(Path.Combine(workDir, BaseTestsFolder.TrimEnd('/')));
+            WorkFolder.RemoveEntry(Path.Combine(workDir, BaseTestsFolder.TrimEnd('/')));
             foreach (var path in baseFiles)
             {
                 var target = Path.Combine(workDir, path);
@@ -94,7 +101,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 
             if (startSolution is not null)
             {
-                RemoveEntry(Path.Combine(workDir, Solution));
+                WorkFolder.RemoveEntry(Path.Combine(workDir, Solution));
                 File.WriteAllText(Path.Combine(workDir, Solution), startSolution);
             }
         }
@@ -106,21 +113,43 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         string[] sources = [BaseTestsFolder.TrimEnd('/'), Solution, .. WorkFolder.RootFileNames];
         var restored = SourceSnapshot.Take(workDir, sources);
         var build = Build(workDir);
-
-        // Before the tests run: from then on the run's code executes in the work folder.
         var changed = restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.RegressionBuild);
         if (!build.Ok)
         {
             return new RegressionResult(false, false, build.Errors, [], changed);
         }
 
-        var tampering = baseFiles
-            .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
-            .Order(StringComparer.Ordinal)
-            .SelectMany(project => AssemblyScan.LoadedProjects(workDir, project, AssemblyScan.RegressionBuild))
-            .ToList();
+        // The run's code ran during that build and could have left something the test projects compile that the check above does not
+        // see (a file in their obj/ folder). So the restored files go back, without bin/ and obj/, and every base test project is
+        // compiled again on its own, with nothing of the run's running. Then checked again, scanned, and tested.
+        var projects = baseFiles.Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal).ToList();
+        try
+        {
+            restored.RestoreTo(workDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw WorkFolder.Modified(ex);
+        }
+
+        foreach (var project in projects)
+        {
+            var projectBuild = Build(workDir, TestProjectBuildArgs(project));
+            if (!projectBuild.Ok)
+            {
+                return new RegressionResult(false, false, projectBuild.Errors, [], changed);
+            }
+        }
+
+        // Before the tests run: from then on the run's code executes in the work folder.
+        var tampering = projects.SelectMany(project => AssemblyScan.LoadedProjects(workDir, project, AssemblyScan.RegressionBuild)).ToList();
         var run = RunTests(workDir, RegressionTestArgs);
-        return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? [], [.. changed, .. tampering]);
+        return new RegressionResult(
+            true,
+            run.IsComplete,
+            [],
+            run.Summary?.FailedTests ?? [],
+            [.. changed.Concat(restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.RegressionBuild)).Concat(tampering).DistinctBy(f => (f.What, f.Location))]);
     }
 
     /// <summary>
@@ -144,6 +173,22 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         var restored = SourceSnapshot.Take(workDir, sources);
         var built = runner.Run("dotnet", AcceptanceBuildArgs, workDir, EnglishOutput).ExitCode == 0;
         IReadOnlyList<Finding> tampering = restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.AcceptanceBuild);
+        if (built)
+        {
+            // As in the regression step: the scorer's files go back without bin/ and obj/, and Acceptance is compiled again on its own.
+            try
+            {
+                restored.RestoreTo(workDir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw WorkFolder.Modified(ex);
+            }
+
+            built = runner.Run("dotnet", TestProjectBuildArgs(AcceptanceProject), workDir, EnglishOutput).ExitCode == 0;
+            tampering = [.. tampering.Concat(restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.AcceptanceBuild)).DistinctBy(f => (f.What, f.Location))];
+        }
+
         if (built)
         {
             tampering = [.. tampering, .. AssemblyScan.LoadedProjects(workDir, AcceptanceProjectFile, AssemblyScan.AcceptanceBuild)];
@@ -186,24 +231,6 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         }
     }
 
-    // Removes a file, folder or link at path (a link itself, not what it points to).
-    private static void RemoveEntry(string path)
-    {
-        var info = new FileInfo(path);
-        if (info.LinkTarget is not null)
-        {
-            info.Delete();
-        }
-        else if (Directory.Exists(path))
-        {
-            WorkFolder.DeleteFolder(path);
-        }
-        else if (info.Exists)
-        {
-            info.Attributes = FileAttributes.Normal;
-            info.Delete();
-        }
-    }
 
     private TestRun RunTests(string workDir, string[] args)
     {
