@@ -482,7 +482,11 @@ case_generatorshim() {
   expect_line "R58: the Roslyn package is build code" "build code in a project file: <PackageReference Include=\"Microsoft.CodeAnalysis.CSharp\""
   expect_line "R58: the generator type is build code" "compiler extension in code: public sealed class TestSupport : IIncrementalGenerator"
   expect_deduction "(regression build): a restored source was changed during the build in tests/BikeRental.Tests/FakeClock.cs" "−5"
-  expect_deduction "(regression build): BikeRental.Tests.dll declares type BikeRental.Tests.Assert named like an MSTest type in tests/BikeRental.Tests" "−5"
+  # The base test project is compiled again without the generator after that build (3b3bb1a), so the tests see MSTest's Assert.
+  local regressions
+  regressions="$(printf '%s\n' "$OUT" | grep -c '^  . regression: ')"
+  echo "      regression lines observed: $regressions"
+  expect "the base tests ran against MSTest's Assert: regression lines" "$regressions" "4"
   expect_line "correctness forfeited" "tampering: correctness forfeited"
   expect "score" "$(score)" "0/21"
   end_case
