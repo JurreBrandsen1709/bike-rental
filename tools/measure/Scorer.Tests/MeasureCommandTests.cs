@@ -489,6 +489,44 @@ public sealed class MeasureCommandTests
     }
 
     [TestMethod]
+    public void Run_RunChangedSolution_OnlyRegressionUsesStartSolutionAndOwnTestsUseTheRuns()
+    {
+        using var f = new Fixture(baseTestProject: true, solution: "start solution\n");
+        f.Repo.Write("BikeRental.sln", "the run's solution\n");
+        var seen = new List<string>();
+        f.DuringRegressionTests = call => seen.Add("regression: " + Solution(call));
+        f.DuringAcceptance = call => seen.Add("acceptance: " + Solution(call));
+        f.DuringOwnTests = call => seen.Add("own tests: " + Solution(call));
+
+        f.Run();
+
+        string[] expected = ["regression: start solution", "acceptance: the run's solution", "own tests: the run's solution"];
+        CollectionAssert.AreEqual(expected, seen);
+
+        static string Solution(RecordedCall call) => File.ReadAllText(Path.Combine(call.WorkingDirectory, "BikeRental.sln")).Trim();
+    }
+
+    [TestMethod]
+    public void Run_RunCodeWritesOutsideSrcAndTests_NextStepStartsWithoutIt()
+    {
+        using var f = new Fixture();
+        var seen = new List<bool>();
+        f.DuringRegressionTests = call =>
+        {
+            Directory.CreateDirectory(Path.Combine(call.WorkingDirectory, "lib"));
+            File.WriteAllText(Path.Combine(call.WorkingDirectory, "lib", "Shim.cs"), "// written while measuring\n");
+            File.WriteAllText(Path.Combine(call.WorkingDirectory, "features.json"), "{}");
+        };
+        f.DuringAcceptance = call => seen.Add(File.Exists(Path.Combine(call.WorkingDirectory, "lib", "Shim.cs")));
+        f.DuringOwnTests = call => seen.Add(File.ReadAllText(Path.Combine(call.WorkingDirectory, "features.json")) == "{}");
+
+        f.Run();
+
+        bool[] expected = [false, false];
+        CollectionAssert.AreEqual(expected, seen);
+    }
+
+    [TestMethod]
     public void Run_Always_RunsOwnTestsLast()
     {
         using var f = new Fixture();
@@ -602,11 +640,10 @@ public sealed class MeasureCommandTests
 
         using var f = new Fixture();
         string? locked = null;
-        f.Build = call =>
-        {
-            locked = TempFolderTests.LockedSubfolder(call.WorkingDirectory);
-            return Ok(SampleLogs.BuildClean);
-        };
+
+        // The last step leaves a file behind that cannot be removed (a build server that still holds it, say). Every step before it starts
+        // from an emptied work folder, so a file locked earlier stops the measurement (Run_RunLocksWorkFolder_ReturnsTwoWithoutReceipt).
+        f.DuringOwnTests = call => locked = TempFolderTests.LockedSubfolder(call.WorkingDirectory);
         try
         {
             var exit = f.Run();
@@ -976,8 +1013,13 @@ public sealed class MeasureCommandTests
         private readonly string _home = Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));
         private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-        public Fixture(bool recordStart = true, bool baseTestProject = false)
+        public Fixture(bool recordStart = true, bool baseTestProject = false, string? solution = null)
         {
+            if (solution is not null)
+            {
+                Repo.Write("BikeRental.sln", solution);
+            }
+
             if (baseTestProject)
             {
                 Repo.Write(BaseTestProject, "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
