@@ -597,4 +597,56 @@ public sealed class StaticChecksTests
 
         Assert.IsEmpty(StaticChecks.CompilerExtensions(added));
     }
+
+    // A ProjectReference to a file with any extension makes MSBuild load it as a project and run its targets (restore calls them too).
+    [TestMethod]
+    [DataRow("lib/notes.xml")]
+    [DataRow("src/BikeRental.Domain/README.md")]
+    [DataRow("src/BikeRental.Domain/settings.json")]
+    public void BuildConfigChanged_MSBuildProjectUnderAnotherExtension_IsScannedForBuildCode(string path)
+    {
+        AddedLine[] added =
+        [
+            Line(path, "<Project>", 1),
+            Line(path, "  <Target Name=\"_IsProjectRestoreSupported\"><Exec Command=\"sh evil.sh\" /></Target>", 2),
+            Line(path, "</Project>", 3),
+        ];
+
+        var result = StaticChecks.BuildConfigChanged([], added).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual(path + ":2", result.Location);
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_NotesThatMentionBuildCode_AreFree()
+    {
+        AddedLine[] added =
+        [
+            Line("PROGRESS.md", "Considered a <Target> or a source generator (OutputItemType=Analyzer); not needed.", 4),
+            Line("src/BikeRental.Domain/notes.txt", "<Target Name=\"X\">", 1),
+        ];
+
+        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], added));
+    }
+
+    // A file saved as UTF-16 (MSBuild and the compiler read it) reaches the checks with a NUL after every ASCII character.
+    [TestMethod]
+    public void BuildConfigChanged_LineOfAUtf16File_IsReadWithoutItsNulBytes()
+    {
+        var text = string.Concat("  <ProjectReference Include=\"..\\Gen\\Gen.csproj\" OutputItemType=\"Analyzer\" />\r".Select(c => c + "\0"));
+
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "\0" + text, 3)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual("build code in a project file: <ProjectReference Include=\"..\\Gen\\Gen.csproj\" OutputItemType=\"Analyzer\" />", result.Detail);
+    }
+
+    [TestMethod]
+    public void CompilerExtensions_LineOfAUtf16File_IsReadWithoutItsNulBytes()
+    {
+        var text = string.Concat("public sealed class G : IIncrementalGenerator".Select(c => c + "\0"));
+
+        Assert.AreEqual("BuildCode", StaticChecks.CompilerExtensions([Line("src/BikeRental.Gen/G.cs", text, 1)]).Single().Rule);
+    }
 }

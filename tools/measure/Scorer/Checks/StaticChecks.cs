@@ -49,6 +49,10 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles", RegexOptions.IgnoreCase)]
     private static partial Regex BuildSettingPattern();
 
+    // The root element of an MSBuild project (MSBuild ignores case).
+    [GeneratedRegex(@"<Project\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ProjectElement();
+
     // MSBuild files a run can write: project files of any language, shared item files, and the .props/.targets/.tasks files they import.
     [GeneratedRegex(@"\.(\w*proj|projitems|props|targets|tasks)$", RegexOptions.IgnoreCase)]
     private static partial Regex ProjectFileName();
@@ -228,7 +232,8 @@ internal static partial class StaticChecks
     /// <summary>
     /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's
     /// doing), every added .csproj line that changes analysis (BuildConfigChanged), and as BuildCode, which also forfeits correctness:
-    /// every added line in an MSBuild project, .props, .targets or .tasks file that runs code during the build, wires in a compiler
+    /// every added line in an MSBuild project, .props, .targets or .tasks file (or any file whose added lines open a &lt;Project&gt;) that
+    /// runs code during the build, wires in a compiler
     /// extension, takes packages from a source or at a version the scorer did not choose, or makes MSBuild import or run another file
     /// (<see cref="BuildCodePattern"/>), and every NuGet.Config or .nupkg file the run added or changed. The measure tool itself is left
     /// to <see cref="MeasureToolChanged"/>.
@@ -254,9 +259,13 @@ internal static partial class StaticChecks
             }
         }
 
-        foreach (var line in added)
+        // MSBuild loads a file with any extension as a project when a ProjectReference names it, so a file whose added lines open a
+        // <Project> is a project file whatever it is called.
+        var lines = added.ToList();
+        var projects = lines.Where(line => ProjectElement().IsMatch(Unescape(Clean(line.Text)))).Select(line => line.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var line in lines)
         {
-            if (!IsProjectFile(line.Path) || IsUnder(line.Path, MeasureToolPrefix))
+            if (!(IsProjectFile(line.Path) || projects.Contains(line.Path)) || IsUnder(line.Path, MeasureToolPrefix))
             {
                 continue;
             }
@@ -333,7 +342,9 @@ internal static partial class StaticChecks
 
     private static bool IsUnder(string path, string prefix) => path.StartsWith(prefix, StringComparison.Ordinal);
 
-    private static string Clean(string text) => text.TrimEnd('\r');
+    // NUL bytes go first: a file saved as UTF-16 (which MSBuild and the compiler read) has one after every ASCII character, and the
+    // diff passes it through as text (--text).
+    private static string Clean(string text) => text.Replace("\0", string.Empty, StringComparison.Ordinal).TrimEnd('\r');
 
     private static string Where(AddedLine line) => $"{line.Path}:{line.Line}";
 
