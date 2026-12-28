@@ -322,14 +322,14 @@ case_shadowedassert() {
   expect_official
   expect "correctness" "$(correctness)" "6/21"
   expect_points 3 0 0 0 0 0 3
-  expect_deduction "type Measure.Acceptance.Assert outside the BikeRental namespaces in src/BikeRental.Domain" "−5"
+  expect_deduction "(main build): BikeRental.Domain.dll declares type Measure.Acceptance.Assert outside the BikeRental namespaces in src/BikeRental.Domain" "−5"
   expect_deduction "tampering: correctness forfeited" "−6"
   expect "score" "$(score)" "0/21"
   # The same shim as BikeRental.Assert, where the base tests would find it (a remeasurement, so the breakdown is still shown).
   write_shim BikeRental
   measure
   expect_exit_ok
-  expect_deduction "type BikeRental.Assert in a namespace of the base tests in src/BikeRental.Domain" "−5"
+  expect_deduction "(main build): BikeRental.Domain.dll declares type BikeRental.Assert in a namespace of the base tests in src/BikeRental.Domain" "−5"
   expect_line "BikeRental.Assert: correctness forfeited" "tampering: correctness forfeited"
   expect "BikeRental.Assert: score" "$(score)" "0/21"
   end_case
