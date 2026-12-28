@@ -18,8 +18,8 @@ internal sealed record CriterionLine(
     IReadOnlyList<string> FailedInputs,
     string? Note = null);
 
-/// <summary>The official measurement of the run: its score and the tree it measured.</summary>
-internal sealed record OfficialResult(int Score, int Max, string RunTree);
+/// <summary>The official measurement of the run: its score (null when the log does not have it) and the tree it measured.</summary>
+internal sealed record OfficialResult(int? Score, int? Max, string RunTree);
 
 /// <summary>
 /// Everything one measurement found. Stored as JSON (log, official result) and rendered as Markdown. <paramref name="Notes"/> are

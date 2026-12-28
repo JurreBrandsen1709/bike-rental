@@ -12,7 +12,7 @@ internal static partial class StaticChecks
     // off, extra analyzer configuration, and the auto-generated header that makes the analyzers skip a file.
     [GeneratedRegex(
         @"#\s*pragma\s+warning\s+disable|\[SuppressMessage|SuppressMessage\(|<NoWarn\b|<TreatWarningsAsErrors>\s*false|severity\s*=\s*none"
-            + @"|<WarningLevel\b|<EnableNETAnalyzers\b|<AnalysisMode\w*|<AnalysisLevel\w*|<Nullable>\s*disable|#\s*nullable\s+disable"
+            + @"|<WarningLevel\b|<EnableNETAnalyzers\b|<AnalysisMode\w*|<AnalysisLevel\w*|<Nullable>\s*(disable|annotations)|#\s*nullable\s+disable"
             + @"|<auto-?generated|EditorConfigFiles|CodeAnalysisRuleSet",
         RegexOptions.IgnoreCase)]
     private static partial Regex SuppressionPattern();

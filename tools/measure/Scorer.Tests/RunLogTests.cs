@@ -152,6 +152,54 @@ public sealed class RunLogTests
     }
 
     [TestMethod]
+    [DataRow("score")]
+    [DataRow("max")]
+    public void CurrentOfficial_LoggedOfficialWithoutScoreOrMax_HasNoScore(string field)
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.AppendStart("F2", SampleReceipts.Start, null, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial(official: true));
+            var file = Path.Combine(log.Folder, "log.jsonl");
+            File.WriteAllText(file, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), $"\"{field}\":\\d+,", string.Empty));
+
+            var official = log.CurrentOfficial("F2");
+
+            Assert.IsNotNull(official);
+            Assert.IsNull(official.Score);
+            Assert.IsNull(official.Max);
+            Assert.AreEqual(SampleReceipts.Tree, official.RunTree);
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CurrentOfficial_LoggedOfficial_HasScoreAndMax()
+    {
+        var home = NewHome();
+        try
+        {
+            var log = new RunLog(home, new GitClient(home, new ProcessRunner()));
+            log.AppendStart("F2", SampleReceipts.Start, null, forced: false, replacedUnmeasured: false);
+            log.Append(SampleReceipts.Partial(official: true) with { Score = 12, CorrectnessMax = 21 });
+
+            var official = log.CurrentOfficial("F2");
+
+            Assert.AreEqual(12, official!.Score);
+            Assert.AreEqual(21, official.Max);
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void HasOfficialEntry_OfficialBeforeNewStartOfSameCommit_ReturnsFalse()
     {
         var home = NewHome();

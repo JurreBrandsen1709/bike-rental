@@ -41,6 +41,16 @@ public sealed class ReceiptRendererTests
     }
 
     [TestMethod]
+    public void Markdown_OfficialResultWithoutScore_NamesOnlyItsTree()
+    {
+        var receipt = SampleReceipts.Partial(official: false) with { OfficialResult = new OfficialResult(null, null, "0123456789abcdef0123456789abcdef01234567") };
+
+        var first = LinesOf(ReceiptRenderer.Markdown(receipt, showInputs: false))[0];
+
+        Assert.AreEqual("REMEASUREMENT (doesn't count) · official: tree 0123456", first);
+    }
+
+    [TestMethod]
     public void Markdown_ExplicitSeedWithOfficialResult_NamesIt()
     {
         var receipt = SampleReceipts.Partial(official: false) with { ExplicitSeed = true, OfficialResult = new OfficialResult(21, 21, "abcdef0") };

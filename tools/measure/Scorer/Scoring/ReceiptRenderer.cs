@@ -26,9 +26,13 @@ internal static class ReceiptRenderer
     public static string Markdown(Receipt receipt, bool showInputs)
     {
         var rows = new List<(string Left, string? Right)>();
-        var official = receipt.OfficialResult is { } result
-            ? $" · official: {result.Score.ToString(CultureInfo.InvariantCulture)}/{result.Max.ToString(CultureInfo.InvariantCulture)} (tree {Short(result.RunTree)})"
-            : string.Empty;
+        var official = receipt.OfficialResult switch
+        {
+            { Score: { } score, Max: { } max } result =>
+                $" · official: {score.ToString(CultureInfo.InvariantCulture)}/{max.ToString(CultureInfo.InvariantCulture)} (tree {Short(result.RunTree)})",
+            { } result => $" · official: tree {Short(result.RunTree)}", // a log entry without its score
+            null => string.Empty,
+        };
         if (receipt.ExplicitSeed)
         {
             rows.Add(("EXPLICIT SEED (doesn't count)" + official, null));
