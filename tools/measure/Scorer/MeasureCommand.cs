@@ -184,6 +184,10 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
 
         // Before anything else wipes obj/: the types the run's src declares, read from what was just built. The regression and
         // acceptance builds compile the run's src again (a build can differ from the last), so each of them scans what its tests load.
+        // The source check (R59) runs after those two builds only: the main build compiles the run's own src and tests, which the run may
+        // change as it likes, and nothing it leaves behind reaches a later step (the work folder is restored from the snapshot first).
+        // What a compiler extension could do to the main build's warnings without writing a file (a DiagnosticSuppressor) no file check
+        // sees either; wiring one in is BuildCode (R58).
         var foreignTypes = AssemblyScan.ForeignTypes(work);
 
         // From here on every step executes the run's code in the work folder, and that code could rewrite src/, tests/, build files or

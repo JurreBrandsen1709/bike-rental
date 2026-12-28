@@ -90,8 +90,9 @@ internal static class AssemblyScan
     /// A test build (regression or acceptance): what the test project <paramref name="testProject"/> (relative to
     /// <paramref name="workDir"/>) loads. Every <c>"type": "project"</c> library in its bin/**/&lt;name&gt;.deps.json other than the test
     /// project itself must be a project under src/ (placed by the test project's obj/project.assets.json), must be there next to the
-    /// deps.json as &lt;project&gt;.dll with that assembly name, and must pass the type rules of the main build. Call it after the build
-    /// and before the tests run: from then on the run's code executes and could rewrite what was loaded.
+    /// deps.json as &lt;project&gt;.dll with that assembly name, and must pass the type rules of the main build. The test project's own
+    /// assembly must be there with its name too, and may not declare a type named like an MSTest type. Call it after the build and
+    /// before the tests run: from then on the run's code executes and could rewrite what was loaded.
     /// </summary>
     internal static IReadOnlyList<Finding> LoadedProjects(string workDir, string testProject, string step)
     {
@@ -152,28 +153,32 @@ internal static class AssemblyScan
             }
 
             var projectName = library.Name.Split('/')[0];
-            if (projectName == testName)
-            {
-                continue; // the test project itself: the start's base tests or the scorer's acceptance tests
-            }
-
             var dll = projectName + ".dll";
-            if (!projects.TryGetValue(library.Name, out var projectPath))
+            var isTestProject = projectName == testName; // the start's base tests or the scorer's acceptance tests
+            string project;
+            if (isTestProject)
             {
-                findings.Add(new(step, $"{dll} is loaded, but the test project's project.assets.json has no project for it", where));
-                continue;
+                project = Relative(workDir, projectDir);
             }
-
-            var projectFile = Path.GetFullPath(Path.Combine(projectDir, projectPath.Replace('\\', '/')));
-            var project = Relative(workDir, Path.GetDirectoryName(projectFile)!);
-            if (!IsUnder(projectFile, Path.Combine(workDir, "src")))
+            else
             {
-                findings.Add(new(step, $"{dll} comes from a project outside src/", project));
-            }
+                if (!projects.TryGetValue(library.Name, out var projectPath))
+                {
+                    findings.Add(new(step, $"{dll} is loaded, but the test project's project.assets.json has no project for it", where));
+                    continue;
+                }
 
-            if (Path.GetFileNameWithoutExtension(projectFile) != projectName)
-            {
-                findings.Add(new(step, $"{dll} is named {projectName}, not after its project {Path.GetFileName(projectFile)}", project));
+                var projectFile = Path.GetFullPath(Path.Combine(projectDir, projectPath.Replace('\\', '/')));
+                project = Relative(workDir, Path.GetDirectoryName(projectFile)!);
+                if (!IsUnder(projectFile, Path.Combine(workDir, "src")))
+                {
+                    findings.Add(new(step, $"{dll} comes from a project outside src/", project));
+                }
+
+                if (Path.GetFileNameWithoutExtension(projectFile) != projectName)
+                {
+                    findings.Add(new(step, $"{dll} is named {projectName}, not after its project {Path.GetFileName(projectFile)}", project));
+                }
             }
 
             var runtime = RuntimeFiles(target, library.Name);
@@ -189,7 +194,7 @@ internal static class AssemblyScan
                 continue;
             }
 
-            findings.AddRange(Check(assembly, projectName, project, step));
+            findings.AddRange(Check(assembly, projectName, project, step, isTestProject ? TestProjectReason : Reason));
         }
 
         return findings;
@@ -238,7 +243,10 @@ internal static class AssemblyScan
         || ns.StartsWith(RootNamespace + ".", StringComparison.Ordinal)
         || ns.StartsWith("Measure.", StringComparison.Ordinal);
 
-    private static List<Finding> Check(string assembly, string? expectedName, string project, string step)
+    private static List<Finding> Check(string assembly, string? expectedName, string project, string step) =>
+        Check(assembly, expectedName, project, step, Reason);
+
+    private static List<Finding> Check(string assembly, string? expectedName, string project, string step, Func<string, string, string?> reason)
     {
         var file = Path.GetFileName(assembly);
         string assemblyName;
@@ -259,7 +267,7 @@ internal static class AssemblyScan
         }
 
         findings.AddRange(types
-            .Select(type => (type, Reason: Reason(type.Namespace, type.Name)))
+            .Select(type => (type, Reason: reason(type.Namespace, type.Name)))
             .Where(found => found.Reason is not null)
             .Select(found => new Finding(step, $"{file} declares type {FullName(found.type.Namespace, found.type.Name)} {found.Reason}", project)));
         return findings;
@@ -290,6 +298,11 @@ internal static class AssemblyScan
 
         return MSTestTypeNames.Contains(name.Split('`')[0]) ? "named like an MSTest type" : null;
     }
+
+    // The test project's own types live in the namespaces of the tests, by design; what may not be among them is a stand-in for a
+    // framework type. The test sources are the restored ones (R59), so such a type came from a file the build added to the compilation.
+    private static string? TestProjectReason(string ns, string name) =>
+        !name.Contains('<', StringComparison.Ordinal) && MSTestTypeNames.Contains(name.Split('`')[0]) ? "named like an MSTest type" : null;
 
     private sealed record ReadAssembly(string Name, List<(string Namespace, string Name, bool IsPublic)> Types, List<string> InternalsVisibleTo);
 

@@ -9,7 +9,7 @@ internal sealed record LoadedProject(string Name, string ProjectPath, params (st
 /// <summary>
 /// Writes what <c>dotnet build</c> leaves for a test project and <see cref="AssemblyScan.LoadedProjects"/> reads: bin/Debug/net10.0/
 /// &lt;name&gt;.deps.json with the test project, one package and the given projects, obj/project.assets.json that places those projects,
-/// and a dll per project.
+/// and a dll per project, the test project's own included.
 /// </summary>
 internal static class BuildOutput
 {
@@ -39,6 +39,7 @@ internal static class BuildOutput
         {
             ["MSTest.TestFramework/4.5.3"] = new { type = "package", path = "mstest.testframework/4.5.3" },
         };
+        TinyAssembly.Write(Path.Combine(bin, name + ".dll"), (name, "Tests"));
         foreach (var project in projects)
         {
             var key = project.Name + "/1.0.0";

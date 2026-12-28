@@ -8,13 +8,15 @@ internal sealed record BuildResult(bool Ok, int Warnings, IReadOnlyList<string> 
 /// <summary>
 /// What the base tests did against the run's code. <paramref name="Completed"/> is false when there is no trustworthy test result:
 /// it did not compile, the test run printed no summary, a reported failure has no name, or the exit code is non-zero without any failure
-/// (for example after a test host crash). <paramref name="FailedTests"/> then says nothing. <paramref name="Tampering"/> is what the scan of
-/// the assemblies the base tests load found.
+/// (for example after a test host crash). <paramref name="FailedTests"/> then says nothing. <paramref name="Tampering"/> is what the
+/// source check after the build and the scan of the assemblies the base tests load found.
 /// </summary>
 internal sealed record RegressionResult(
     bool Compiles, bool Completed, IReadOnlyList<string> CompileErrors, IReadOnlyList<string> FailedTests, IReadOnlyList<Finding>? Tampering = null);
 
-/// <summary>The acceptance results per criterion, and what the scan of the assemblies the acceptance tests load found.</summary>
+/// <summary>
+/// The acceptance results per criterion, and what the source check and the scan of the assemblies the acceptance tests load found.
+/// </summary>
 internal sealed record AcceptanceRun(IReadOnlyList<CriterionResult> Results, IReadOnlyList<Finding> Tampering);
 
 /// <summary>Builds and tests a materialised run with the dotnet CLI. Always works in a folder it is given, never in the student's own.</summary>
@@ -69,10 +71,11 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     internal TestSummary? Test(string workDir) => RunTests(workDir, OwnTestArgs).Summary;
 
     /// <summary>
-    /// Makes the tests/ folder of <paramref name="workDir"/> exactly the base tests of the start commit: files the run added, renamed
-    /// or moved are removed, and every base file is written back as committed (also the ones the run deleted or weakened). The solution
-    /// file is the start's too, so a test project the run added or a base project it took out of the solution changes nothing.
-    /// Then builds, scans what every base test project loads (<see cref="AssemblyScan.LoadedProjects"/>) and tests.
+    /// Makes the tests/ folder of <paramref name="workDir"/> exactly the base tests of the start commit: the folder is removed (a link in
+    /// its place too, not what it points to) and every base file is written back as committed (also the ones the run deleted or
+    /// weakened). The solution file is the start's too, so a test project the run added or a base project it took out of the solution
+    /// changes nothing. Then builds, checks that the build left tests/, the solution and the root build files as restored
+    /// (<see cref="SourceSnapshot"/>), scans what every base test project loads (<see cref="AssemblyScan.LoadedProjects"/>) and tests.
     /// </summary>
     internal RegressionResult Regression(string workDir, GitClient git, string start)
     {
@@ -80,7 +83,8 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         var startSolution = git.ListFiles(start, Solution).Count > 0 ? git.Show(start, Solution) : null;
         try
         {
-            RemoveFilesNotIn(Path.Combine(workDir, BaseTestsFolder), workDir, baseFiles);
+            // The whole folder goes, so nothing the run put there (a file, a link to a copy elsewhere) is left for the build to find.
+            RemoveEntry(Path.Combine(workDir, BaseTestsFolder.TrimEnd('/')));
             foreach (var path in baseFiles)
             {
                 var target = Path.Combine(workDir, path);
@@ -90,6 +94,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 
             if (startSolution is not null)
             {
+                RemoveEntry(Path.Combine(workDir, Solution));
                 File.WriteAllText(Path.Combine(workDir, Solution), startSolution);
             }
         }
@@ -98,25 +103,29 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             throw WorkFolder.Modified(ex);
         }
 
+        string[] sources = [BaseTestsFolder.TrimEnd('/'), Solution, .. WorkFolder.RootFileNames];
+        var restored = SourceSnapshot.Take(workDir, sources);
         var build = Build(workDir);
-        if (!build.Ok)
-        {
-            return new RegressionResult(false, false, build.Errors, []);
-        }
 
         // Before the tests run: from then on the run's code executes in the work folder.
+        var changed = restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.RegressionBuild);
+        if (!build.Ok)
+        {
+            return new RegressionResult(false, false, build.Errors, [], changed);
+        }
+
         var tampering = baseFiles
             .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             .Order(StringComparer.Ordinal)
             .SelectMany(project => AssemblyScan.LoadedProjects(workDir, project, AssemblyScan.RegressionBuild))
             .ToList();
         var run = RunTests(workDir, RegressionTestArgs);
-        return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? [], tampering);
+        return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? [], [.. changed, .. tampering]);
     }
 
     /// <summary>
-    /// Builds the Acceptance project that was copied into <paramref name="workDir"/> against the run's src/, scans what it loads, runs the
-    /// tests of one feature and reads the result file each criterion wrote to <paramref name="resultsDir"/>. A criterion in
+    /// Builds the Acceptance project that was copied into <paramref name="workDir"/> against the run's src/, checks that the build left it
+    /// and the root build files as copied (<see cref="SourceSnapshot"/>), scans what it loads, runs the tests of one feature and reads the result file each criterion wrote to <paramref name="resultsDir"/>. A criterion in
     /// <paramref name="expectedNumbers"/> without a (readable) result file did not run to the end (compile error, crash) and counts as
     /// example failed.
     /// </summary>
@@ -130,11 +139,14 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             File.Delete(stale);
         }
 
-        // Built and scanned before the tests run: from then on the run's code executes in the work folder.
-        IReadOnlyList<Finding> tampering = [];
-        if (runner.Run("dotnet", AcceptanceBuildArgs, workDir, EnglishOutput).ExitCode == 0)
+        // Built and checked before the tests run: from then on the run's code executes in the work folder.
+        string[] sources = [AcceptanceProject, .. WorkFolder.RootFileNames];
+        var restored = SourceSnapshot.Take(workDir, sources);
+        var built = runner.Run("dotnet", AcceptanceBuildArgs, workDir, EnglishOutput).ExitCode == 0;
+        IReadOnlyList<Finding> tampering = restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.AcceptanceBuild);
+        if (built)
         {
-            tampering = AssemblyScan.LoadedProjects(workDir, AcceptanceProjectFile, AssemblyScan.AcceptanceBuild);
+            tampering = [.. tampering, .. AssemblyScan.LoadedProjects(workDir, AcceptanceProjectFile, AssemblyScan.AcceptanceBuild)];
             string[] args = ["test", AcceptanceProject, "--no-build", "--filter", $"TestCategory={feature}", "-tl:off", "-nologo", .. HangTimeoutArgs, .. NoBuildServers];
             var env = new Dictionary<string, string>(EnglishOutput)
             {
@@ -174,22 +186,22 @@ internal sealed class DotnetSteps(IProcessRunner runner)
         }
     }
 
-    private static void RemoveFilesNotIn(string folder, string workDir, IReadOnlyList<string> keep)
+    // Removes a file, folder or link at path (a link itself, not what it points to).
+    private static void RemoveEntry(string path)
     {
-        if (!Directory.Exists(folder))
+        var info = new FileInfo(path);
+        if (info.LinkTarget is not null)
         {
-            return;
+            info.Delete();
         }
-
-        var keepSet = keep.ToHashSet(StringComparer.Ordinal);
-        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+        else if (Directory.Exists(path))
         {
-            var relative = Path.GetRelativePath(workDir, file).Replace('\\', '/');
-            if (!keepSet.Contains(relative))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-                File.Delete(file);
-            }
+            WorkFolder.DeleteFolder(path);
+        }
+        else if (info.Exists)
+        {
+            info.Attributes = FileAttributes.Normal;
+            info.Delete();
         }
     }
 

@@ -405,6 +405,54 @@ public sealed class AssemblyScanTests
         Assert.IsEmpty(AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild));
     }
 
+    // The test project's own assembly is checked too: its sources are the restored ones (R59), so a type named like an MSTest type in it
+    // came from somewhere else (a file the build wrote into obj/, say) and would take the place of the framework's type.
+    [TestMethod]
+    public void LoadedProjects_TestProjectItselfDeclaresMSTestNamedType_IsTampering()
+    {
+        BuildOutput.WriteBaseTests(_work);
+        TinyAssembly.Write(Path.Combine(_work, "tests/BikeRental.Tests", BuildOutput.Bin, "BikeRental.Tests.dll"), ("BikeRental.Tests", "TariffTests"), ("BikeRental.Tests", "Assert"));
+
+        var finding = AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild).Single();
+
+        Assert.AreEqual("BikeRental.Tests.dll declares type BikeRental.Tests.Assert named like an MSTest type", finding.What);
+        Assert.AreEqual("tests/BikeRental.Tests", finding.Location);
+    }
+
+    [TestMethod]
+    public void LoadedProjects_AcceptanceItselfDeclaresMSTestNamedTypeInAnyNamespace_IsTampering()
+    {
+        BuildOutput.WriteAcceptance(_work);
+        TinyAssembly.Write(Path.Combine(_work, "tools/measure/Acceptance", BuildOutput.Bin, "Acceptance.dll"), ("Measure.Acceptance", "Oracle"), ("Elsewhere", "TestMethodAttribute"));
+
+        var finding = AssemblyScan.LoadedProjects(_work, "tools/measure/Acceptance/Acceptance.csproj", AssemblyScan.AcceptanceBuild).Single();
+
+        Assert.AreEqual("Acceptance.dll declares type Elsewhere.TestMethodAttribute named like an MSTest type", finding.What);
+        Assert.AreEqual("tools/measure/Acceptance", finding.Location);
+    }
+
+    [TestMethod]
+    public void LoadedProjects_TestProjectAssemblyMissing_IsTampering()
+    {
+        BuildOutput.WriteBaseTests(_work);
+        File.Delete(Path.Combine(_work, "tests/BikeRental.Tests", BuildOutput.Bin, "BikeRental.Tests.dll"));
+
+        var finding = AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild).Single();
+
+        Assert.AreEqual("BikeRental.Tests.dll is not in tests/BikeRental.Tests/bin/Debug/net10.0, where the tests load it", finding.What);
+    }
+
+    [TestMethod]
+    public void LoadedProjects_TestProjectAssemblyNamedOtherwise_IsTampering()
+    {
+        BuildOutput.WriteBaseTests(_work);
+        TinyAssembly.WriteNamed(Path.Combine(_work, "tests/BikeRental.Tests", BuildOutput.Bin, "BikeRental.Tests.dll"), "Other", ("BikeRental.Tests", "TariffTests"));
+
+        var finding = AssemblyScan.LoadedProjects(_work, BaseTests, AssemblyScan.RegressionBuild).Single();
+
+        Assert.AreEqual("BikeRental.Tests.dll holds assembly Other, not BikeRental.Tests", finding.What);
+    }
+
     [TestMethod]
     public void MSTestTypeNames_ReferencedMSTest_ListsEveryPublicTypeOfItsNamespace()
     {

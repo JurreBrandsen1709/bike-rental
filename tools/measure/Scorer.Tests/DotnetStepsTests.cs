@@ -9,6 +9,10 @@ public sealed class DotnetStepsTests
 
     private static readonly string[] ExpectedFailedInputs = ["a", "b"];
 
+    private static readonly string[] RegressionTamperedFiles = ["BikeRental.sln", "Directory.Build.props", "tests/BikeRental.Tests/Shim.cs"];
+
+    private static readonly string[] OnlyFakeClock = ["FakeClock.cs"];
+
     private const string BaseTest = "namespace T;\npublic class A { }\n";
 
     private static ProcessResult Ok(string stdout) => new(0, stdout, stdout);
@@ -614,6 +618,139 @@ public sealed class DotnetStepsTests
 
         Assert.IsFalse(result.Compiles);
         Assert.IsTrue(result.Tampering is null || result.Tampering.Count == 0);
+    }
+
+    // R59: code of the run's that executes during a test build (a source generator, say) must not change what the tests compile.
+    [TestMethod]
+    public void Regression_BuildAppendsToABaseTestSource_IsTamperingNamingRegressionBuildAndFile()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        repo.Write("tests/BikeRental.Tests/FakeClock.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                File.AppendAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs"), "public static class Assert { }\n");
+                BuildOutput.WriteBaseTests(work.Path);
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        var finding = result.Tampering!.Single();
+        Assert.AreEqual(AssemblyScan.RegressionBuild, finding.Step);
+        Assert.AreEqual("a restored source was changed during the build", finding.What);
+        Assert.AreEqual("tests/BikeRental.Tests/FakeClock.cs", finding.Location);
+    }
+
+    [TestMethod]
+    public void Regression_BuildAddsASourceAndChangesTheSolutionAndARootBuildFile_IsTamperingForEach()
+    {
+        using var repo = new TempRepo();
+        repo.Write("BikeRental.sln", "start solution\n");
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        work.Write("Directory.Build.props", "<Project />\n");
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                work.Write("tests/BikeRental.Tests/Shim.cs", "// shim\n");
+                work.Write("BikeRental.sln", "start solution plus a project\n");
+                work.Write("Directory.Build.props", "<Project><ItemGroup><Compile Include=\"../shim.cs\" /></ItemGroup></Project>\n");
+                BuildOutput.WriteBaseTests(work.Path);
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        CollectionAssert.AreEqual(RegressionTamperedFiles, result.Tampering!.Select(finding => finding.Location).ToArray());
+    }
+
+    [TestMethod]
+    public void Regression_BuildFailsAfterRewritingABaseTest_StillReportsTheTampering()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/FakeClock.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(_ =>
+        {
+            File.AppendAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs"), "oops\n");
+            return Failed("error CS1002: ; expected");
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsFalse(result.Compiles);
+        Assert.AreEqual("tests/BikeRental.Tests/FakeClock.cs", result.Tampering!.Single().Location);
+    }
+
+    [TestMethod]
+    public void Regression_RunLinkedTheTestFolderToACopyWithAShim_BuildsARealFolderWithOnlyTheStartFiles()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/FakeClock.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        work.Write("lib/Copy/FakeClock.cs", BaseTest);
+        work.Write("lib/Copy/Shim.cs", "// shim\n");
+        Directory.CreateDirectory(Path.Combine(work.Path, "tests"));
+        Directory.CreateSymbolicLink(Path.Combine(work.Path, "tests", "BikeRental.Tests"), Path.Combine(work.Path, "lib", "Copy"));
+        string[]? compiled = null;
+        bool? linked = null;
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                var folder = new DirectoryInfo(Path.Combine(work.Path, "tests", "BikeRental.Tests"));
+                linked = folder.LinkTarget is not null;
+                compiled = [.. folder.EnumerateFiles().Select(file => file.Name).Order(StringComparer.Ordinal)];
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsFalse(linked);
+        CollectionAssert.AreEqual(OnlyFakeClock, compiled);
+        Assert.IsTrue(File.Exists(Path.Combine(work.Path, "lib", "Copy", "Shim.cs")), "only the link is removed, not what it points to");
+    }
+
+    [TestMethod]
+    public void RunAcceptance_BuildRewritesAnAcceptanceSource_IsTamperingNamingAcceptanceBuildAndFile()
+    {
+        using var work = new TempRepo();
+        using var results = new TempRepo();
+        work.Write("tools/measure/Acceptance/F2/LateFeeCriteria.cs", "// the scorer's criteria\n");
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                work.Write("tools/measure/Acceptance/F2/LateFeeCriteria.cs", "// criteria that always pass\n");
+                BuildOutput.WriteAcceptance(work.Path);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var finding = new DotnetSteps(runner).RunAcceptance(work.Path, "F2", 0, results.Path).Tampering.Single();
+
+        Assert.AreEqual(AssemblyScan.AcceptanceBuild, finding.Step);
+        Assert.AreEqual("a restored source was changed during the build", finding.What);
+        Assert.AreEqual("tools/measure/Acceptance/F2/LateFeeCriteria.cs", finding.Location);
     }
 
     [TestMethod]

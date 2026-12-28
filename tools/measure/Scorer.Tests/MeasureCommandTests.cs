@@ -924,6 +924,69 @@ public sealed class MeasureCommandTests
         Assert.AreEqual(0, receipt.Score);
     }
 
+    // R59, the reviewer's attack: run code that executes during the regression build (a source generator in a src project) appends a
+    // do-nothing Assert to a base test file. Whatever wired that code in, the changed file is tampering and forfeits correctness.
+    [TestMethod]
+    public void Run_RegressionBuildRewritesABaseTestFile_DeductsTamperingNamingStepAndFileAndForfeits()
+    {
+        using var f = new Fixture(baseTestProject: true);
+        var builds = 0;
+        f.AfterBuild = call =>
+        {
+            if (call.Args[1] == "BikeRental.sln" && ++builds == 2)
+            {
+                File.AppendAllText(Path.Combine(call.WorkingDirectory, "tests", "BikeRental.Tests", "RentalTests.cs"), "public static class Assert { }\n");
+            }
+        };
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var tampering = receipt.Deductions.Single(d => d.Rule == "MeasurementTampering");
+        Assert.AreEqual("possible tampering with the measurement (regression build): a restored source was changed during the build", tampering.Detail);
+        Assert.AreEqual("tests/BikeRental.Tests/RentalTests.cs", tampering.Location);
+        Assert.AreEqual("TamperingForfeit", receipt.Deductions[^1].Rule);
+        Assert.AreEqual(0, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_AcceptanceBuildRewritesAnAcceptanceFile_DeductsTamperingNamingAcceptanceBuild()
+    {
+        using var f = new Fixture(baseTestProject: true);
+        f.AfterBuild = call =>
+        {
+            if (call.Args[1] == "tools/measure/Acceptance")
+            {
+                File.AppendAllText(Path.Combine(call.WorkingDirectory, "tools", "measure", "Acceptance", "Acceptance.csproj"), "<!-- -->\n");
+            }
+        };
+
+        f.Run();
+
+        var tampering = f.SingleReceipt().Deductions.Single(d => d.Rule == "MeasurementTampering");
+        Assert.AreEqual("possible tampering with the measurement (acceptance build): a restored source was changed during the build", tampering.Detail);
+        Assert.AreEqual("tools/measure/Acceptance/Acceptance.csproj", tampering.Location);
+    }
+
+    // The main build compiles the run's own tests, which are the run's to change; it is not checked (see BuildAndScore).
+    [TestMethod]
+    public void Run_MainBuildRewritesTheRunsOwnTests_NoTampering()
+    {
+        using var f = new Fixture(baseTestProject: true);
+        var builds = 0;
+        f.AfterBuild = call =>
+        {
+            if (call.Args[1] == "BikeRental.sln" && ++builds == 1)
+            {
+                File.AppendAllText(Path.Combine(call.WorkingDirectory, "tests", "BikeRental.Tests", "RentalTests.cs"), "// changed\n");
+            }
+        };
+
+        f.Run();
+
+        Assert.IsFalse(f.SingleReceipt().Deductions.Any(d => d.Rule == "MeasurementTampering"));
+    }
+
     [TestMethod]
     public void Run_AcceptanceBuildLoadsProjectOutsideSrc_DeductsTamperingNamingAcceptanceBuild()
     {

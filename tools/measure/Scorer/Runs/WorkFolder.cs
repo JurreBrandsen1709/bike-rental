@@ -24,6 +24,9 @@ internal static class WorkFolder
 
     private static readonly string[] SkippedScorerFolders = ["bin", "obj", "TestResults"];
 
+    /// <summary>The root build files <see cref="Prepare"/> puts in: inputs of every build, so part of what R59 checks after a test build.</summary>
+    public static IReadOnlyList<string> RootFileNames { get; } = [.. RootFiles.Select(file => file.Name)];
+
     /// <summary>
     /// Removes every build configuration file and every bin/ and obj/ folder outside tools/measure (at any depth, without following
     /// symbolic links), puts in the scorer's root files and replaces tools/measure with the scorer's copy.
@@ -139,7 +142,8 @@ internal static class WorkFolder
         }
     }
 
-    private static void DeleteFolder(string path)
+    /// <summary>Deletes a folder with everything in it; a link is removed, never followed.</summary>
+    public static void DeleteFolder(string path)
     {
         var info = new DirectoryInfo(path);
         if (info.LinkTarget is not null)
