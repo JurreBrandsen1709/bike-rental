@@ -8,10 +8,13 @@ namespace Measure.Scorer.Tests;
 /// <summary>Writes a minimal .NET assembly that only declares the given top-level types, for tests that read assembly metadata.</summary>
 internal static class TinyAssembly
 {
-    public static void Write(string path, params (string Namespace, string Name)[] types)
+    public static void Write(string path, params (string Namespace, string Name)[] types) =>
+        WriteNamed(path, Path.GetFileNameWithoutExtension(path), types);
+
+    /// <summary>As <see cref="Write"/>, with an assembly name other than the file name.</summary>
+    public static void WriteNamed(string path, string name, params (string Namespace, string Name)[] types)
     {
         var metadata = new MetadataBuilder();
-        var name = Path.GetFileNameWithoutExtension(path);
         metadata.AddModule(0, metadata.GetOrAddString(name + ".dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
         metadata.AddAssembly(metadata.GetOrAddString(name), new Version(1, 0, 0, 0), default, default, default, AssemblyHashAlgorithm.Sha1);
         var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(10, 0, 0, 0), default, default, default, default);

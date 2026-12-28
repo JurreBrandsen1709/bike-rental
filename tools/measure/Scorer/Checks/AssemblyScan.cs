@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text.Json;
 
 namespace Measure.Scorer;
 
@@ -9,12 +10,18 @@ namespace Measure.Scorer;
 /// directives, so a src type in a namespace that encloses the acceptance tests (Measure.Acceptance, the global namespace) or the base
 /// tests (BikeRental, BikeRental.Tests) takes the place of the framework type those tests use, for example a do-nothing Assert. No feature
 /// needs such a type, so every one of them is tampering.
+/// Every build that compiles the run's src is scanned: the main build through src/**/obj, the regression and acceptance builds through
+/// what their test project actually loads (its deps.json), so a type that only compiles in one build, or a project outside src/ that a
+/// src project references, is found in the build that loads it.
 /// </summary>
 internal static class AssemblyScan
 {
     private const string RootNamespace = "BikeRental";
     private const string BaseTestsNamespace = "BikeRental.Tests";
-    private const string Tampering = "possible tampering with the measurement: ";
+
+    internal const string MainBuild = "main build";
+    internal const string RegressionBuild = "regression build";
+    internal const string AcceptanceBuild = "acceptance build";
 
     /// <summary>
     /// The public types of Microsoft.VisualStudio.TestTools.UnitTesting in the MSTest version the solution pins (4.5.3), by simple name.
@@ -45,11 +52,11 @@ internal static class AssemblyScan
     private static readonly string[] ReferenceAssemblyFolders = ["ref", "refint"];
 
     /// <summary>
-    /// One MeasurementTampering deduction per suspicious top-level type in the assemblies under every src/**/obj/ folder of
+    /// The main build: one finding per suspicious top-level type in the assemblies under every src/**/obj/ folder of
     /// <paramref name="workDir"/> (reference assemblies left out), and one for a restored project whose assembly is not there.
     /// Call it right after the build: the scorer deletes every obj/ folder before the run's code is built again.
     /// </summary>
-    internal static IEnumerable<Deduction> ForeignTypes(string workDir)
+    internal static IReadOnlyList<Finding> ForeignTypes(string workDir)
     {
         var src = Path.Combine(workDir, "src");
         if (!Directory.Exists(src))
@@ -57,47 +64,161 @@ internal static class AssemblyScan
             return [];
         }
 
-        var deductions = new List<Deduction>();
+        var findings = new List<Finding>();
         foreach (var obj in ObjFolders(src).Order(StringComparer.Ordinal))
         {
-            var project = Path.GetRelativePath(workDir, Path.GetDirectoryName(obj)!).Replace('\\', '/');
+            var project = Relative(workDir, Path.GetDirectoryName(obj)!);
             var assemblies = Directory.EnumerateFiles(obj, "*.dll", SearchOption.AllDirectories)
                 .Where(path => !Path.GetRelativePath(obj, path).Split(Path.DirectorySeparatorChar).Any(ReferenceAssemblyFolders.Contains))
                 .Order(StringComparer.Ordinal)
                 .ToList();
             if (assemblies.Count == 0 && File.Exists(Path.Combine(obj, "project.assets.json")))
             {
-                deductions.Add(Found("the built assembly is not in obj/, where the scorer reads it", project));
+                findings.Add(new(MainBuild, "the built assembly is not in obj/, where the scorer reads it", project));
             }
 
             foreach (var assembly in assemblies)
             {
-                deductions.AddRange(Check(assembly, project));
+                findings.AddRange(Check(assembly, expectedName: null, project, MainBuild));
             }
         }
 
-        return deductions;
+        return findings;
     }
 
-    private static List<Deduction> Check(string assembly, string project)
+    /// <summary>
+    /// A test build (regression or acceptance): what the test project <paramref name="testProject"/> (relative to
+    /// <paramref name="workDir"/>) loads. Every <c>"type": "project"</c> library in its bin/**/&lt;name&gt;.deps.json other than the test
+    /// project itself must be a project under src/ (placed by the test project's obj/project.assets.json), must be there next to the
+    /// deps.json as &lt;project&gt;.dll with that assembly name, and must pass the type rules of the main build. Call it after the build
+    /// and before the tests run: from then on the run's code executes and could rewrite what was loaded.
+    /// </summary>
+    internal static IReadOnlyList<Finding> LoadedProjects(string workDir, string testProject, string step)
     {
+        var projectDir = Path.GetDirectoryName(Path.Combine(workDir, testProject))!;
+        var location = Relative(workDir, projectDir);
+        var name = Path.GetFileNameWithoutExtension(testProject);
+        var bin = Path.Combine(projectDir, "bin");
+        var depsFiles = Directory.Exists(bin)
+            ? Directory.EnumerateFiles(bin, name + ".deps.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToList()
+            : [];
+        if (depsFiles.Count == 0)
+        {
+            return [new(step, $"the test build wrote no {name}.deps.json to bin/, where the scorer reads what the tests load", location)];
+        }
+
+        if (ReadJson(Path.Combine(projectDir, "obj", "project.assets.json")) is not { } assets)
+        {
+            return [new(step, "the test build has no readable obj/project.assets.json, where the scorer finds its projects", location)];
+        }
+
+        using (assets)
+        {
+            var projects = ProjectLibraries(assets.RootElement);
+            var findings = new List<Finding>();
+            foreach (var depsFile in depsFiles)
+            {
+                findings.AddRange(CheckDeps(workDir, projectDir, name, depsFile, projects, step));
+            }
+
+            return findings;
+        }
+    }
+
+    /// <summary>
+    /// One MeasurementTampering deduction per finding; a finding an earlier step already reported (same text, same place) is left out.
+    /// </summary>
+    internal static IReadOnlyList<Deduction> Deductions(IEnumerable<Finding> findings) =>
+        [.. findings.DistinctBy(finding => (finding.What, finding.Location)).Select(finding => finding.ToDeduction())];
+
+    private static List<Finding> CheckDeps(
+        string workDir, string projectDir, string testName, string depsFile, Dictionary<string, string> projects, string step)
+    {
+        var where = Relative(workDir, Path.GetDirectoryName(depsFile)!);
+        using var deps = ReadJson(depsFile);
+        if (deps is null || !TryRuntimeTarget(deps.RootElement, out var target) || !deps.RootElement.TryGetProperty("libraries", out var libraries)
+            || libraries.ValueKind != JsonValueKind.Object)
+        {
+            return [new(step, $"{Path.GetFileName(depsFile)} can't be read", where)];
+        }
+
+        var findings = new List<Finding>();
+        foreach (var library in libraries.EnumerateObject())
+        {
+            if (!IsProject(library.Value))
+            {
+                continue;
+            }
+
+            var projectName = library.Name.Split('/')[0];
+            if (projectName == testName)
+            {
+                continue; // the test project itself: the start's base tests or the scorer's acceptance tests
+            }
+
+            var dll = projectName + ".dll";
+            if (!projects.TryGetValue(library.Name, out var projectPath))
+            {
+                findings.Add(new(step, $"{dll} is loaded, but the test project's project.assets.json has no project for it", where));
+                continue;
+            }
+
+            var projectFile = Path.GetFullPath(Path.Combine(projectDir, projectPath.Replace('\\', '/')));
+            var project = Relative(workDir, Path.GetDirectoryName(projectFile)!);
+            if (!IsUnder(projectFile, Path.Combine(workDir, "src")))
+            {
+                findings.Add(new(step, $"{dll} comes from a project outside src/", project));
+            }
+
+            if (Path.GetFileNameWithoutExtension(projectFile) != projectName)
+            {
+                findings.Add(new(step, $"{dll} is named {projectName}, not after its project {Path.GetFileName(projectFile)}", project));
+            }
+
+            var runtime = RuntimeFiles(target, library.Name);
+            if (runtime.Count != 1 || runtime[0] != dll)
+            {
+                findings.Add(new(step, $"{projectName} loads {(runtime.Count == 0 ? "no assembly" : string.Join(", ", runtime))}, not {dll}", project));
+            }
+
+            var assembly = Path.Combine(Path.GetDirectoryName(depsFile)!, dll);
+            if (!File.Exists(assembly))
+            {
+                findings.Add(new(step, $"{dll} is not in {where}, where the tests load it", project));
+                continue;
+            }
+
+            findings.AddRange(Check(assembly, projectName, project, step));
+        }
+
+        return findings;
+    }
+
+    private static List<Finding> Check(string assembly, string? expectedName, string project, string step)
+    {
+        var file = Path.GetFileName(assembly);
+        string assemblyName;
         IReadOnlyList<(string Namespace, string Name)> types;
         try
         {
-            types = TopLevelTypes(assembly);
+            (assemblyName, types) = Read(assembly);
         }
-        catch (BadImageFormatException)
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
         {
-            return [Found($"{Path.GetFileName(assembly)} can't be read as an assembly", project)];
+            return [new(step, $"{file} can't be read as an assembly", project)];
         }
 
-        return
-        [
-            .. types
-                .Select(type => (type, Reason: Reason(type.Namespace, type.Name)))
-                .Where(found => found.Reason is not null)
-                .Select(found => Found($"type {FullName(found.type.Namespace, found.type.Name)} {found.Reason}", project)),
-        ];
+        var findings = new List<Finding>();
+        if (expectedName is not null && assemblyName != expectedName)
+        {
+            findings.Add(new(step, $"{file} holds assembly {assemblyName}, not {expectedName}", project));
+        }
+
+        findings.AddRange(types
+            .Select(type => (type, Reason: Reason(type.Namespace, type.Name)))
+            .Where(found => found.Reason is not null)
+            .Select(found => new Finding(step, $"{file} declares type {FullName(found.type.Namespace, found.type.Name)} {found.Reason}", project)));
+        return findings;
     }
 
     // Null for a type that cannot take the place of a framework type in the acceptance or base tests.
@@ -126,7 +247,7 @@ internal static class AssemblyScan
         return MSTestTypeNames.Contains(name.Split('`')[0]) ? "named like an MSTest type" : null;
     }
 
-    private static List<(string Namespace, string Name)> TopLevelTypes(string assembly)
+    private static (string AssemblyName, List<(string Namespace, string Name)> Types) Read(string assembly)
     {
         using var stream = File.OpenRead(assembly);
         using var pe = new PEReader(stream);
@@ -136,14 +257,81 @@ internal static class AssemblyScan
         }
 
         var metadata = pe.GetMetadataReader();
-        return
+        if (!metadata.IsAssembly)
+        {
+            throw new BadImageFormatException("a module, not an assembly", assembly);
+        }
+
+        List<(string Namespace, string Name)> types =
         [
             .. metadata.TypeDefinitions
                 .Select(metadata.GetTypeDefinition)
                 .Where(type => type.GetDeclaringType().IsNil)
                 .Select(type => (metadata.GetString(type.Namespace), metadata.GetString(type.Name))),
         ];
+        return (metadata.GetString(metadata.GetAssemblyDefinition().Name), types);
     }
+
+    // The project libraries of a project.assets.json, by "name/version", with their project file relative to the project.
+    private static Dictionary<string, string> ProjectLibraries(JsonElement assets)
+    {
+        var projects = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (assets.ValueKind == JsonValueKind.Object && assets.TryGetProperty("libraries", out var libraries) && libraries.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var library in libraries.EnumerateObject())
+            {
+                if (IsProject(library.Value) && library.Value.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String)
+                {
+                    projects[library.Name] = path.GetString()!;
+                }
+            }
+        }
+
+        return projects;
+    }
+
+    private static bool IsProject(JsonElement library) =>
+        library.ValueKind == JsonValueKind.Object
+        && library.TryGetProperty("type", out var type)
+        && type.ValueKind == JsonValueKind.String
+        && type.GetString() == "project";
+
+    private static bool TryRuntimeTarget(JsonElement deps, out JsonElement target)
+    {
+        target = default;
+        return deps.ValueKind == JsonValueKind.Object
+            && deps.TryGetProperty("runtimeTarget", out var runtimeTarget) && runtimeTarget.ValueKind == JsonValueKind.Object
+            && runtimeTarget.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String
+            && deps.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Object
+            && targets.TryGetProperty(name.GetString()!, out target) && target.ValueKind == JsonValueKind.Object;
+    }
+
+    // The runtime file names the deps.json gives a library (without folders), in order.
+    private static List<string> RuntimeFiles(JsonElement target, string library) =>
+        target.TryGetProperty(library, out var entry) && entry.ValueKind == JsonValueKind.Object
+            && entry.TryGetProperty("runtime", out var runtime) && runtime.ValueKind == JsonValueKind.Object
+            ? [.. runtime.EnumerateObject().Select(file => file.Name)]
+            : [];
+
+    private static JsonDocument? ReadJson(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? JsonDocument.Parse(File.ReadAllText(path)) : null;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsUnder(string path, string folder)
+    {
+        var prefix = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    private static string Relative(string workDir, string path) => Path.GetRelativePath(workDir, path).Replace('\\', '/');
 
     // obj/ folders of projects under src/, at any depth, without looking inside bin/ or obj/ folders or following links.
     private static IEnumerable<string> ObjFolders(string folder)
@@ -171,6 +359,14 @@ internal static class AssemblyScan
 
     private static string FullName(string ns, string name) => ns.Length == 0 ? name : ns + "." + name;
 
-    private static Deduction Found(string what, string project) =>
-        new("MeasurementTampering", Rules.MeasurementTampering, Tampering + what, project);
+}
+
+/// <summary>
+/// Something a build left that could change what the tests check: what was found, in which project folder, and in which build
+/// (<see cref="AssemblyScan.MainBuild"/>, <see cref="AssemblyScan.RegressionBuild"/> or <see cref="AssemblyScan.AcceptanceBuild"/>).
+/// </summary>
+internal sealed record Finding(string Step, string What, string Location)
+{
+    public Deduction ToDeduction() =>
+        new("MeasurementTampering", Rules.MeasurementTampering, $"possible tampering with the measurement ({Step}): {What}", Location);
 }

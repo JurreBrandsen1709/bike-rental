@@ -365,26 +365,36 @@ public sealed class DotnetStepsTests
     }
 
     [TestMethod]
-    public void RunAcceptance_ResultFilesWritten_RunsFeatureFilterWithSeedAndResultsDirAndReadsThem()
+    public void RunAcceptance_ResultFilesWritten_BuildsThenRunsFeatureFilterWithSeedAndResultsDirAndReadsThem()
     {
         using var results = new TempRepo();
-        var runner = new FakeProcessRunner(_ =>
+        var runner = new FakeProcessRunner(call =>
         {
+            if (IsBuild(call))
+            {
+                return Ok(SampleLogs.BuildClean);
+            }
+
             results.Write("F2-AC1.json", """{"feature":"F2","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
             results.Write("F2-AC2.json", """{"feature":"F2","number":2,"exampleOk":true,"failed":2,"total":21,"failedInputs":["a","b"]}""");
             return Failed("some tests failed");
         });
 
-        var read = new DotnetSteps(runner).RunAcceptance("/work dir", "F2", seed: 42, results.Path);
+        var read = new DotnetSteps(runner).RunAcceptance("/work dir", "F2", seed: 42, results.Path).Results;
 
-        var call = runner.Calls.Single();
+        Assert.HasCount(2, runner.Calls);
+        var build = runner.Calls[0];
+        Assert.AreEqual("/work dir", build.WorkingDirectory);
+        Assert.AreEqual("dotnet build tools/measure/Acceptance -p:TreatWarningsAsErrors=false -tl:off -nologo -nodeReuse:false --disable-build-servers -noAutoResponse", build.CommandLine);
+        Assert.IsFalse(build.Env!.ContainsKey("MEASURE_SEED"), "the build needs no seed");
+        var call = runner.Calls[1];
         Assert.AreEqual("/work dir", call.WorkingDirectory);
-        Assert.AreEqual("dotnet test tools/measure/Acceptance --filter TestCategory=F2 -p:TreatWarningsAsErrors=false -tl:off -nologo --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
+        Assert.AreEqual("dotnet test tools/measure/Acceptance --no-build --filter TestCategory=F2 -tl:off -nologo --blame-hang-timeout 2m -nodeReuse:false --disable-build-servers -noAutoResponse", call.CommandLine);
         Assert.AreEqual("42", call.Env!["MEASURE_SEED"]);
         Assert.AreEqual(results.Path, call.Env["MEASURE_RESULTS_DIR"]);
         Assert.AreEqual("en", call.Env["DOTNET_CLI_UI_LANGUAGE"]);
         Assert.AreEqual("1033", call.Env["VSLANG"]);
-        Assert.AreEqual(2, read.Count);
+        Assert.HasCount(2, read);
         Assert.IsTrue(read[0].ExampleOk);
         Assert.AreEqual(0, read[0].Failed);
         Assert.AreEqual(2, read[1].Failed);
@@ -392,18 +402,85 @@ public sealed class DotnetStepsTests
     }
 
     [TestMethod]
+    public void RunAcceptance_BuildFails_RunsNoTestsAndCountsEveryExpectedCriterionAsExampleFailed()
+    {
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(Failed("error CS1002: ; expected"));
+
+        var run = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]);
+
+        Assert.AreEqual("build", runner.Calls.Single().Args[0]);
+        Assert.HasCount(2, run.Results);
+        Assert.IsTrue(run.Results.All(result => !result.ExampleOk));
+        Assert.IsEmpty(run.Tampering, "nothing was built, so nothing is loaded");
+    }
+
+    [TestMethod]
+    public void RunAcceptance_BuiltClean_NoTampering()
+    {
+        using var work = new TempRepo();
+        using var results = new TempRepo();
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                BuildOutput.WriteAcceptance(work.Path);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var run = new DotnetSteps(runner).RunAcceptance(work.Path, "F2", 0, results.Path);
+
+        Assert.IsEmpty(run.Tampering);
+    }
+
+    [TestMethod]
+    public void RunAcceptance_LoadedProjectDeclaresShim_ScansBeforeTheTestsRun()
+    {
+        using var work = new TempRepo();
+        using var results = new TempRepo();
+        const string domain = "../../../src/BikeRental.Domain/BikeRental.Domain.csproj";
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                BuildOutput.Write(work.Path, "tools/measure/Acceptance/Acceptance.csproj", new LoadedProject("BikeRental.Domain", domain, ("Measure.Acceptance", "Assert")));
+            }
+            else
+            {
+                // The run's code executes in the tests and puts a clean assembly back.
+                BuildOutput.WriteAcceptance(work.Path);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var finding = new DotnetSteps(runner).RunAcceptance(work.Path, "F2", 0, results.Path).Tampering.Single();
+
+        Assert.AreEqual(AssemblyScan.AcceptanceBuild, finding.Step);
+        Assert.AreEqual("BikeRental.Domain.dll declares type Measure.Acceptance.Assert outside the BikeRental namespaces", finding.What);
+        Assert.AreEqual("src/BikeRental.Domain", finding.Location);
+    }
+
+    [TestMethod]
     public void RunAcceptance_ExpectedCriterionHasNoResultFile_CountsItAsExampleFailed()
     {
         using var results = new TempRepo();
-        var runner = new FakeProcessRunner(_ =>
+        var runner = new FakeProcessRunner(call =>
         {
+            if (IsBuild(call))
+            {
+                return Ok(SampleLogs.BuildClean);
+            }
+
             results.Write("F2-AC1.json", """{"feature":"F2","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
-            return Failed("build failed halfway");
+            return Failed("crashed halfway");
         });
 
-        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]);
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]).Results;
 
-        Assert.AreEqual(2, read.Count);
+        Assert.HasCount(2, read);
         Assert.IsTrue(read[0].ExampleOk);
         Assert.AreEqual(2, read[1].Number);
         Assert.IsFalse(read[1].ExampleOk);
@@ -415,9 +492,9 @@ public sealed class DotnetStepsTests
     {
         using var results = new TempRepo();
         results.Write("F2-AC1.json", """{"feature":"F2","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
-        var runner = new FakeProcessRunner(Failed("crash"));
+        var runner = new FakeProcessRunner(call => IsBuild(call) ? Ok(SampleLogs.BuildClean) : Failed("crash"));
 
-        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]);
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]).Results;
 
         Assert.IsFalse(read.Single().ExampleOk);
     }
@@ -426,28 +503,36 @@ public sealed class DotnetStepsTests
     public void RunAcceptance_OtherFeatureResultsInFolder_AreIgnored()
     {
         using var results = new TempRepo();
-        var runner = new FakeProcessRunner(_ =>
+        var runner = new FakeProcessRunner(call =>
         {
-            results.Write("F3-AC1.json", """{"feature":"F3","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
+            if (!IsBuild(call))
+            {
+                results.Write("F3-AC1.json", """{"feature":"F3","number":1,"exampleOk":true,"failed":0,"total":21,"failedInputs":[]}""");
+            }
+
             return Ok("done");
         });
 
-        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path);
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path).Results;
 
-        Assert.AreEqual(0, read.Count);
+        Assert.IsEmpty(read);
     }
 
     [TestMethod]
     public void RunAcceptance_ResultFileIsNotJson_CountsAsMissing()
     {
         using var results = new TempRepo();
-        var runner = new FakeProcessRunner(_ =>
+        var runner = new FakeProcessRunner(call =>
         {
-            results.Write("F2-AC1.json", "{ not json");
-            return Failed("crash");
+            if (!IsBuild(call))
+            {
+                results.Write("F2-AC1.json", "{ not json");
+            }
+
+            return IsBuild(call) ? Ok(SampleLogs.BuildClean) : Failed("crash");
         });
 
-        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]);
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1]).Results;
 
         Assert.IsFalse(read.Single().ExampleOk);
     }
@@ -456,12 +541,79 @@ public sealed class DotnetStepsTests
     public void RunAcceptance_ProcessKilledAfterTimeout_SurfacesAsMissingResults()
     {
         using var results = new TempRepo();
-        var runner = new FakeProcessRunner(new ProcessResult(-1, "timed out after 15 minutes", string.Empty));
+        var runner = new FakeProcessRunner(call => IsBuild(call) ? Ok(SampleLogs.BuildClean) : new ProcessResult(-1, "timed out after 15 minutes", string.Empty));
 
-        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]);
+        var read = new DotnetSteps(runner).RunAcceptance("/work", "F2", 0, results.Path, expectedNumbers: [1, 2]).Results;
 
-        Assert.AreEqual(2, read.Count);
+        Assert.HasCount(2, read);
         Assert.IsTrue(read.All(result => !result.ExampleOk));
+    }
+
+    [TestMethod]
+    public void Regression_BaseTestProjectLoadsShim_ScansBeforeTheTestsRun()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        repo.Write("tests/BikeRental.Tests/A.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        const string domain = "../../src/BikeRental.Domain/BikeRental.Domain.csproj";
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                BuildOutput.Write(work.Path, "tests/BikeRental.Tests/BikeRental.Tests.csproj", new LoadedProject("BikeRental.Domain", domain, ("BikeRental.Tests", "Assert")));
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            BuildOutput.WriteBaseTests(work.Path); // the run's code puts a clean assembly back while the tests run
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        var finding = result.Tampering!.Single();
+        Assert.AreEqual(AssemblyScan.RegressionBuild, finding.Step);
+        Assert.AreEqual("BikeRental.Domain.dll declares type BikeRental.Tests.Assert in a namespace of the base tests", finding.What);
+        Assert.IsTrue(result.Completed);
+    }
+
+    [TestMethod]
+    public void Regression_BaseTestProjectBuiltClean_NoTampering()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                BuildOutput.WriteBaseTests(work.Path);
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsEmpty(result.Tampering!);
+    }
+
+    [TestMethod]
+    public void Regression_BuildFails_ScansNothing()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(Failed("error CS1002: ; expected"));
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsFalse(result.Compiles);
+        Assert.IsTrue(result.Tampering is null || result.Tampering.Count == 0);
     }
 
     [TestMethod]

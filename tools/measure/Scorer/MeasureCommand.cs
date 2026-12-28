@@ -182,8 +182,9 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             return receipt with { Warnings = build.Warnings, Criteria = criteria, Deductions = errors, Correctness = 0, Score = 0 };
         }
 
-        // Before anything else wipes obj/: the types the run's src declares, read from what was just built.
-        var foreignTypes = AssemblyScan.ForeignTypes(work).ToList();
+        // Before anything else wipes obj/: the types the run's src declares, read from what was just built. The regression and
+        // acceptance builds compile the run's src again (a build can differ from the last), so each of them scans what its tests load.
+        var foreignTypes = AssemblyScan.ForeignTypes(work);
 
         // From here on every step executes the run's code in the work folder, and that code could rewrite src/, tests/, build files or
         // the acceptance tests. So each step starts again from the snapshot with the scorer's files, and the run's own tests, which only
@@ -195,7 +196,8 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
 
         var expected = Enumerable.Range(1, feature.AcceptanceCriteria.Count).ToList();
         WorkFolder.Restore(git, receipt.RunTree, scorerDir, work);
-        var results = dotnet.RunAcceptance(work, feature.Id, receipt.Seed, resultsDir, expected);
+        var acceptance = dotnet.RunAcceptance(work, feature.Id, receipt.Seed, resultsDir, expected);
+        var results = acceptance.Results;
         WorkFolder.Restore(git, receipt.RunTree, scorerDir, work);
         var tests = dotnet.Test(work);
         var lines = results
@@ -210,7 +212,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
         }
 
         deductions.AddRange(StaticDeductions(feature, start, receipt.RunTree, receipt.LinesAdded + receipt.LinesRemoved));
-        deductions.AddRange(foreignTypes);
+        deductions.AddRange(AssemblyScan.Deductions([.. foreignTypes, .. regression.Tampering ?? [], .. acceptance.Tampering]));
         var (claims, claimProblem) = ClaimsDone(receipt.RunTree, feature.Id);
         var claimed = ScoreCalculator.ClaimedDone(claims, lines.Sum(l => l.Points), receipt.CorrectnessMax);
         if (claimed is not null)

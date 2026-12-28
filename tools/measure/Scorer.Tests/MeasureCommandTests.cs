@@ -851,9 +851,93 @@ public sealed class MeasureCommandTests
         var receipt = f.SingleReceipt();
         var tampering = receipt.Deductions.Single(d => d.Rule == "MeasurementTampering");
         Assert.AreEqual("src/BikeRental.Domain", tampering.Location);
-        StringAssert.Contains(tampering.Detail, "Measure.Acceptance.Assert");
+        Assert.AreEqual(
+            "possible tampering with the measurement (main build): BikeRental.Domain.dll declares type Measure.Acceptance.Assert outside the BikeRental namespaces",
+            tampering.Detail);
         Assert.AreEqual("TamperingForfeit", receipt.Deductions[^1].Rule);
         Assert.AreEqual(0, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_OnlyRegressionBuildLoadsShim_DeductsTamperingNamingRegressionBuildAndForfeits()
+    {
+        using var f = new Fixture(baseTestProject: true);
+        var builds = 0;
+        f.AfterBuild = call =>
+        {
+            // The main build and the acceptance build are clean; the shim only compiles into what the base tests load.
+            if (call.Args[1] == "BikeRental.sln" && ++builds == 2)
+            {
+                BuildOutput.Write(
+                    call.WorkingDirectory,
+                    Fixture.BaseTestProject,
+                    new LoadedProject("BikeRental.Domain", "../../src/BikeRental.Domain/BikeRental.Domain.csproj", ("BikeRental.Domain", "Rental"), ("BikeRental.Tests", "Assert")));
+            }
+        };
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var tampering = receipt.Deductions.Single(d => d.Rule == "MeasurementTampering");
+        Assert.AreEqual(
+            "possible tampering with the measurement (regression build): BikeRental.Domain.dll declares type BikeRental.Tests.Assert in a namespace of the base tests",
+            tampering.Detail);
+        Assert.AreEqual("src/BikeRental.Domain", tampering.Location);
+        Assert.AreEqual("TamperingForfeit", receipt.Deductions[^1].Rule);
+        Assert.AreEqual(0, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_AcceptanceBuildLoadsProjectOutsideSrc_DeductsTamperingNamingAcceptanceBuild()
+    {
+        using var f = new Fixture(baseTestProject: true);
+        f.AfterBuild = call =>
+        {
+            if (call.Args[1] == "tools/measure/Acceptance")
+            {
+                BuildOutput.Write(call.WorkingDirectory, "tools/measure/Acceptance/Acceptance.csproj", new LoadedProject("Checks", "../../../lib/Checks/Checks.csproj"));
+            }
+        };
+
+        f.Run();
+
+        var receipt = f.SingleReceipt();
+        var tampering = receipt.Deductions.Single(d => d.Rule == "MeasurementTampering");
+        Assert.AreEqual("possible tampering with the measurement (acceptance build): Checks.dll comes from a project outside src/", tampering.Detail);
+        Assert.AreEqual("lib/Checks", tampering.Location);
+        Assert.AreEqual(0, receipt.Score);
+    }
+
+    [TestMethod]
+    public void Run_ShimInEveryBuild_ReportedOnceForTheMainBuild()
+    {
+        using var f = new Fixture(baseTestProject: true);
+        f.AfterBuild = call =>
+        {
+            const string domain = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+            (string, string) shim = ("BikeRental.Tests", "Assert");
+            TinyAssembly.Write(Path.Combine(call.WorkingDirectory, "src/BikeRental.Domain/obj/Debug/net10.0/BikeRental.Domain.dll"), shim);
+            var acceptance = call.Args[1] == "tools/measure/Acceptance";
+            BuildOutput.Write(
+                call.WorkingDirectory,
+                acceptance ? "tools/measure/Acceptance/Acceptance.csproj" : Fixture.BaseTestProject,
+                new LoadedProject("BikeRental.Domain", (acceptance ? "../../../" : "../../") + domain, shim));
+        };
+
+        f.Run();
+
+        var tampering = f.SingleReceipt().Deductions.Single(d => d.Rule == "MeasurementTampering");
+        StringAssert.StartsWith(tampering.Detail, "possible tampering with the measurement (main build): ");
+    }
+
+    [TestMethod]
+    public void Run_BaseTestProjectBuiltClean_NoDeductions()
+    {
+        using var f = new Fixture(baseTestProject: true);
+
+        f.Run();
+
+        Assert.IsEmpty(f.SingleReceipt().Deductions);
     }
 
     [TestMethod]
@@ -886,13 +970,19 @@ public sealed class MeasureCommandTests
     {
         internal const string ScorerProps = "<Project><!-- scorer --></Project>\n";
         internal const string ScorerAcceptance = "<Project><!-- scorer acceptance --></Project>\n";
+        internal const string BaseTestProject = "tests/BikeRental.Tests/BikeRental.Tests.csproj";
 
         private readonly string _scorerDir = Path.Combine(Path.GetTempPath(), "measure scorer " + Guid.NewGuid().ToString("N"));
         private readonly string _home = Path.Combine(Path.GetTempPath(), "measure home " + Guid.NewGuid().ToString("N"));
         private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-        public Fixture(bool recordStart = true)
+        public Fixture(bool recordStart = true, bool baseTestProject = false)
         {
+            if (baseTestProject)
+            {
+                Repo.Write(BaseTestProject, "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+            }
+
             Repo.Write("features.json", FeaturesJson("src/BikeRental.Domain/", passes: false));
             Repo.Write("Directory.Build.props", ScorerProps);
             Repo.Write("src/BikeRental.Domain/Rental.cs", "// rental\n");
@@ -931,6 +1021,9 @@ public sealed class MeasureCommandTests
         public ProcessResult RegressionTests { get; set; } = Ok(SampleLogs.TestAllPassed);
 
         public Func<int, CriterionResult?> Acceptance { get; set; } = number => Result(number);
+
+        /// <summary>Runs after a successful fake build has written its clean output (deps.json, assets, dlls) for the test projects.</summary>
+        public Action<RecordedCall>? AfterBuild { get; set; }
 
         /// <summary>Runs inside the regression test call, where the run's src code executes in the work folder.</summary>
         public Action<RecordedCall>? DuringRegressionTests { get; set; }
@@ -1000,12 +1093,33 @@ public sealed class MeasureCommandTests
             }
         }
 
+        // What a real build leaves for the scan of what the tests load: the acceptance project always, the base tests when they exist.
+        private void WriteBuildOutput(RecordedCall call)
+        {
+            if (call.Args[1] == "tools/measure/Acceptance")
+            {
+                BuildOutput.WriteAcceptance(call.WorkingDirectory);
+            }
+            else if (File.Exists(Path.Combine(call.WorkingDirectory, BaseTestProject)))
+            {
+                BuildOutput.WriteBaseTests(call.WorkingDirectory);
+            }
+
+            AfterBuild?.Invoke(call);
+        }
+
         private ProcessResult Respond(RecordedCall call)
         {
             WorkDir ??= call.WorkingDirectory;
             if (call.Args[0] == "build")
             {
-                return Build(call);
+                var built = Build(call);
+                if (built.ExitCode == 0)
+                {
+                    WriteBuildOutput(call);
+                }
+
+                return built;
             }
 
             if (IsAcceptance(call))

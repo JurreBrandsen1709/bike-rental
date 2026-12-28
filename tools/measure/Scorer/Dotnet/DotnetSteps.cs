@@ -8,9 +8,14 @@ internal sealed record BuildResult(bool Ok, int Warnings, IReadOnlyList<string> 
 /// <summary>
 /// What the base tests did against the run's code. <paramref name="Completed"/> is false when there is no trustworthy test result:
 /// it did not compile, the test run printed no summary, a reported failure has no name, or the exit code is non-zero without any failure
-/// (for example after a test host crash). <paramref name="FailedTests"/> then says nothing.
+/// (for example after a test host crash). <paramref name="FailedTests"/> then says nothing. <paramref name="Tampering"/> is what the scan of
+/// the assemblies the base tests load found.
 /// </summary>
-internal sealed record RegressionResult(bool Compiles, bool Completed, IReadOnlyList<string> CompileErrors, IReadOnlyList<string> FailedTests);
+internal sealed record RegressionResult(
+    bool Compiles, bool Completed, IReadOnlyList<string> CompileErrors, IReadOnlyList<string> FailedTests, IReadOnlyList<Finding>? Tampering = null);
+
+/// <summary>The acceptance results per criterion, and what the scan of the assemblies the acceptance tests load found.</summary>
+internal sealed record AcceptanceRun(IReadOnlyList<CriterionResult> Results, IReadOnlyList<Finding> Tampering);
 
 /// <summary>Builds and tests a materialised run with the dotnet CLI. Always works in a folder it is given, never in the student's own.</summary>
 internal sealed class DotnetSteps(IProcessRunner runner)
@@ -18,6 +23,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     private const string Solution = "BikeRental.sln";
     private const string BaseTestsFolder = "tests/";
     private const string AcceptanceProject = "tools/measure/Acceptance";
+    private const string AcceptanceProjectFile = AcceptanceProject + "/Acceptance.csproj";
 
     // Student code can hang (endless loop, deadlock). A hung test host is stopped after two minutes and the run counts as not finished.
     private static readonly string[] HangTimeoutArgs = ["--blame-hang-timeout", "2m"];
@@ -30,6 +36,9 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     private static readonly string[] BuildArgs = ["build", Solution, "--no-incremental", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. NoBuildServers];
     private static readonly string[] RegressionTestArgs =
         ["test", Solution, "--no-build", "-tl:off", "-nologo", "--logger", "console;verbosity=normal", .. HangTimeoutArgs, .. NoBuildServers];
+
+    private static readonly string[] AcceptanceBuildArgs =
+        ["build", AcceptanceProject, "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. NoBuildServers];
 
     // The run's own tests run last, in a work folder that was reset to the snapshot, so they build first.
     private static readonly string[] OwnTestArgs =
@@ -63,7 +72,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     /// Makes the tests/ folder of <paramref name="workDir"/> exactly the base tests of the start commit: files the run added, renamed
     /// or moved are removed, and every base file is written back as committed (also the ones the run deleted or weakened). The solution
     /// file is the start's too, so a test project the run added or a base project it took out of the solution changes nothing.
-    /// Then builds and tests.
+    /// Then builds, scans what every base test project loads (<see cref="AssemblyScan.LoadedProjects"/>) and tests.
     /// </summary>
     internal RegressionResult Regression(string workDir, GitClient git, string start)
     {
@@ -95,16 +104,23 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             return new RegressionResult(false, false, build.Errors, []);
         }
 
+        // Before the tests run: from then on the run's code executes in the work folder.
+        var tampering = baseFiles
+            .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.Ordinal)
+            .SelectMany(project => AssemblyScan.LoadedProjects(workDir, project, AssemblyScan.RegressionBuild))
+            .ToList();
         var run = RunTests(workDir, RegressionTestArgs);
-        return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? []);
+        return new RegressionResult(true, run.IsComplete, [], run.Summary?.FailedTests ?? [], tampering);
     }
 
     /// <summary>
-    /// Builds the Acceptance project that was copied into <paramref name="workDir"/> against the run's src/, runs the tests of one feature
-    /// and reads the result file each criterion wrote to <paramref name="resultsDir"/>. A criterion in <paramref name="expectedNumbers"/>
-    /// without a (readable) result file did not run to the end (compile error, crash) and counts as example failed.
+    /// Builds the Acceptance project that was copied into <paramref name="workDir"/> against the run's src/, scans what it loads, runs the
+    /// tests of one feature and reads the result file each criterion wrote to <paramref name="resultsDir"/>. A criterion in
+    /// <paramref name="expectedNumbers"/> without a (readable) result file did not run to the end (compile error, crash) and counts as
+    /// example failed.
     /// </summary>
-    internal IReadOnlyList<CriterionResult> RunAcceptance(
+    internal AcceptanceRun RunAcceptance(
         string workDir, string feature, int seed, string resultsDir, IReadOnlyCollection<int>? expectedNumbers = null)
     {
         Directory.CreateDirectory(resultsDir);
@@ -114,13 +130,19 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             File.Delete(stale);
         }
 
-        string[] args = ["test", AcceptanceProject, "--filter", $"TestCategory={feature}", "-p:TreatWarningsAsErrors=false", "-tl:off", "-nologo", .. HangTimeoutArgs, .. NoBuildServers];
-        var env = new Dictionary<string, string>(EnglishOutput)
+        // Built and scanned before the tests run: from then on the run's code executes in the work folder.
+        IReadOnlyList<Finding> tampering = [];
+        if (runner.Run("dotnet", AcceptanceBuildArgs, workDir, EnglishOutput).ExitCode == 0)
         {
-            ["MEASURE_SEED"] = seed.ToString(CultureInfo.InvariantCulture),
-            ["MEASURE_RESULTS_DIR"] = resultsDir,
-        };
-        runner.Run("dotnet", args, workDir, env);
+            tampering = AssemblyScan.LoadedProjects(workDir, AcceptanceProjectFile, AssemblyScan.AcceptanceBuild);
+            string[] args = ["test", AcceptanceProject, "--no-build", "--filter", $"TestCategory={feature}", "-tl:off", "-nologo", .. HangTimeoutArgs, .. NoBuildServers];
+            var env = new Dictionary<string, string>(EnglishOutput)
+            {
+                ["MEASURE_SEED"] = seed.ToString(CultureInfo.InvariantCulture),
+                ["MEASURE_RESULTS_DIR"] = resultsDir,
+            };
+            runner.Run("dotnet", args, workDir, env);
+        }
 
         var results = new Dictionary<int, CriterionResult>();
         foreach (var file in Directory.EnumerateFiles(resultsDir, pattern))
@@ -137,7 +159,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
             results.TryAdd(number, new CriterionResult(feature, number, false, 0, 0, ["no result: the acceptance tests did not compile or crashed"]));
         }
 
-        return [.. results.Values.OrderBy(result => result.Number)];
+        return new AcceptanceRun([.. results.Values.OrderBy(result => result.Number)], tampering);
     }
 
     private static CriterionResult? ReadResult(string file)
