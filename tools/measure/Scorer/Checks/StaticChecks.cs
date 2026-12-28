@@ -31,16 +31,18 @@ internal static partial class StaticChecks
     //   becomes one, the Roslyn packages they are built against);
     // - packages from a source the run chose, or at a version the scorer did not pin (a package's build/ files and analyzers run in
     //   the build);
-    // - properties that make MSBuild import a file of the run's under another name, read another assets file or package folder, pass
-    //   the compiler a response file, or run another compiler or tool;
+    // - properties that make MSBuild import a file of the run's under another name (also from another extensions folder), read another
+    //   assets file, package or targeting pack folder, pass the compiler a response file or environment (a startup hook runs code in
+    //   the compiler), or run another compiler or tool;
     // - an SDK from a package.
     [GeneratedRegex(
         @"<Target\b|<Exec\b|<Import\b|<UsingTask\b"
             + @"|<Analyzer\b|OutputItemType|Microsoft\.CodeAnalysis"
             + @"|RestoreSources|RestoreAdditionalProjectSources|RestorePackagesPath|RestoreConfigFile|Restore\w*FallbackFolders|VersionOverride"
             + @"|<PackageVersion\b|<GlobalPackageReference\b|ManagePackageVersionsCentrally|NuGetPackageRoot|NuGetPackageFolders|ProjectAssetsFile"
-            + @"|Custom(After|Before)\w*(Targets|Props)|MSBuildProjectExtensionsPath|DirectoryBuild\w*Path|DirectoryPackagesPropsPath|LanguageTargets"
+            + @"|Custom(After|Before)\w*(Targets|Props)|MSBuild\w*ExtensionsPath|DirectoryBuild\w*Path|DirectoryPackagesPropsPath|LanguageTargets"
             + @"|RoslynTargetsPath|AlternateCommonProps|ForceImport\w*|CompilerResponseFile|\w*Tool(Path|Exe)\b|DOTNET_HOST_PATH"
+            + @"|(Csc|Vbc|Fsc)Environment|STARTUP_HOOKS|NetCoreTargetingPackRoot|KnownFrameworkReference"
             + @"|<Sdk\b|\bSdk\s*=\s*""[^""]*/",
         RegexOptions.IgnoreCase)]
     private static partial Regex BuildCodePattern();

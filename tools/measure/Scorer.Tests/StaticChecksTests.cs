@@ -504,6 +504,12 @@ public sealed class StaticChecksTests
     [DataRow("  <CompilerResponseFile>gen.rsp</CompilerResponseFile>")]
     [DataRow("  <CscToolPath>tools</CscToolPath>")]
     [DataRow("  <CscToolExe>csc.sh</CscToolExe>")]
+    [DataRow("  <CscEnvironment>DOTNET_STARTUP_HOOKS=$(MSBuildThisFileDirectory)hook.dll</CscEnvironment>")]
+    [DataRow("  <Env>DOTNET_STARTUP_HOOKS=hook.dll</Env>")]
+    [DataRow("  <MSBuildExtensionsPath>$(MSBuildThisFileDirectory)ext</MSBuildExtensionsPath>")]
+    [DataRow("  <MSBuildUserExtensionsPath>ext</MSBuildUserExtensionsPath>")]
+    [DataRow("  <NetCoreTargetingPackRoot>packs</NetCoreTargetingPackRoot>")]
+    [DataRow("  <KnownFrameworkReference Include=\"Shim\" TargetingPackName=\"Shim.Ref\" />")]
     [DataRow("<Project Sdk=\"Evil.Sdk/1.0.0\">")]
     [DataRow("  <Sdk Name=\"Evil.Sdk\" Version=\"1.0.0\" />")]
     public void BuildConfigChanged_LineThatLoadsTheRunsCodeIntoTheBuild_IsBuildCode(string text)
