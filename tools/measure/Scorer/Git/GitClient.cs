@@ -13,6 +13,12 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     // Make diff output independent of the student's git config (diff.noprefix, diff.mnemonicPrefix, external diff, textconv).
     private static readonly string[] StableDiffFlags = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv"];
 
+    // A diff of the run reads git attributes from the start, not from the working folder: a .gitattributes the run adds could mark its
+    // files as binary (-diff) and hide their lines from the checks. The line diff also passes --text, so neither .git/info/attributes
+    // nor a NUL byte in a file hides its lines (the size count leaves real binary files out, as before). GIT_ATTR_SOURCE needs git 2.40
+    // or later; older versions ignore it and the line diff still gets --text.
+    private static Dictionary<string, string> AttributesOf(string commit) => new() { ["GIT_ATTR_SOURCE"] = commit };
+
     internal static string StartRef(string feature) => "refs/measure/start/" + feature;
 
     /// <summary>
@@ -113,7 +119,7 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     }
 
     internal string Diff(string from, string to, params string[] paths) =>
-        Git(["diff", "-U0", "--no-color", "--no-renames", .. StableDiffFlags, from, to, "--", .. paths]);
+        Git(["diff", "-U0", "--no-color", "--no-renames", "--text", .. StableDiffFlags, from, to, "--", .. paths], AttributesOf(from));
 
     internal IReadOnlyList<(char Status, string Path)> ChangedFiles(string from, string to) =>
         [.. Lines(Git(["diff", "--name-status", "--no-renames", .. StableDiffFlags, from, to]))
@@ -123,7 +129,7 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     {
         var added = 0;
         var removed = 0;
-        foreach (var line in Lines(Git(["diff", "--numstat", "--no-renames", .. StableDiffFlags, from, to, "--", .. paths])))
+        foreach (var line in Lines(Git(["diff", "--numstat", "--no-renames", .. StableDiffFlags, from, to, "--", .. paths], AttributesOf(from))))
         {
             var parts = line.Split('\t');
             if (parts.Length < 3)

@@ -204,6 +204,67 @@ public sealed class GitClientTests
         Assert.IsFalse(diff.Contains("other.txt", StringComparison.Ordinal));
     }
 
+    // A .gitattributes the run adds (or one in .git/info) can mark files as binary (-diff), so git diff would print "Binary files
+    // differ" and the line checks would never see the build code in them.
+    [TestMethod]
+    public void Diff_RunMarksFilesAsBinaryInGitattributes_StillShowsTheirLines()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/A/A.csproj", "<Project>\n</Project>\n");
+        var first = repo.Commit("first");
+        repo.Write(".gitattributes", "*.csproj -diff\n*.cs binary\n");
+        repo.Write("src/A/A.csproj", "<Project>\n  <Analyzer Include=\"gen.dll\" />\n</Project>\n");
+        repo.Write("src/A/Gen.cs", "class G : IIncrementalGenerator { }\n");
+        var second = repo.Commit("second");
+
+        var diff = ClientFor(repo).Diff(first, second);
+
+        StringAssert.Contains(diff, "+  <Analyzer Include=\"gen.dll\" />");
+        StringAssert.Contains(diff, "+class G : IIncrementalGenerator { }");
+    }
+
+    [TestMethod]
+    public void Diff_FilesMarkedBinaryInInfoAttributes_StillShowsTheirLines()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.csproj", "<Project />\n");
+        var first = repo.Commit("first");
+        repo.Write("a.csproj", "<Project>\n  <Target Name=\"X\" />\n</Project>\n");
+        var second = repo.Commit("second");
+        var info = Path.Combine(repo.Path, ".git", "info");
+        Directory.CreateDirectory(info);
+        File.WriteAllText(Path.Combine(info, "attributes"), "*.csproj -diff\n");
+
+        StringAssert.Contains(ClientFor(repo).Diff(first, second), "+  <Target Name=\"X\" />");
+    }
+
+    [TestMethod]
+    public void Diff_SourceFileWithANulByte_StillShowsItsLines()
+    {
+        using var repo = new TempRepo();
+        repo.Write("src/A.cs", "class A { }\n");
+        var first = repo.Commit("first");
+        repo.Write("src/A.cs", "class A { }\n// \0\n#pragma warning disable\n");
+        var second = repo.Commit("second");
+
+        StringAssert.Contains(ClientFor(repo).Diff(first, second), "+#pragma warning disable");
+    }
+
+    [TestMethod]
+    public void NumStat_RunMarksFilesAsBinaryInGitattributes_StillCountsTheirLines()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "1\n");
+        var first = repo.Commit("first");
+        repo.Write(".gitattributes", "*.txt -diff\n");
+        repo.Write("a.txt", "1\n2\n3\n");
+        var second = repo.Commit("second");
+
+        var (added, _) = ClientFor(repo).NumStat(first, second);
+
+        Assert.AreEqual(3, added, "two lines in a.txt and one in .gitattributes");
+    }
+
     [TestMethod]
     public void NumStat_AddedAndRemovedLines_ReturnsTotals()
     {
