@@ -82,7 +82,8 @@ internal sealed class DotnetSteps(IProcessRunner runner)
     /// its place too, not what it points to) and every base file is written back as committed (also the ones the run deleted or
     /// weakened). The solution file is the start's too, so a test project the run added or a base project it took out of the solution
     /// changes nothing. Then builds, checks that the build left tests/, the solution and the root build files as restored
-    /// (<see cref="SourceSnapshot"/>), scans what every base test project loads (<see cref="AssemblyScan.LoadedProjects"/>) and tests.
+    /// (<see cref="SourceSnapshot"/>), builds every base test project again on its own from the restored files, checks them again and
+    /// scans what every base test project loads (<see cref="AssemblyScan.LoadedProjects"/>), all before any test runs (as Acceptance does).
     /// </summary>
     internal RegressionResult Regression(string workDir, GitClient git, string start)
     {
@@ -121,7 +122,7 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 
         // The run's code ran during that build and could have left something the test projects compile that the check above does not
         // see (a file in their obj/ folder). So the restored files go back, without bin/ and obj/, and every base test project is
-        // compiled again on its own, with nothing of the run's running. Then checked again, scanned, and tested.
+        // compiled again on its own, with nothing of the run's running. Then checked again and scanned, both before the tests run.
         var projects = baseFiles.Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal).ToList();
         try
         {
@@ -143,13 +144,14 @@ internal sealed class DotnetSteps(IProcessRunner runner)
 
         // Before the tests run: from then on the run's code executes in the work folder.
         var tampering = projects.SelectMany(project => AssemblyScan.LoadedProjects(workDir, project, AssemblyScan.RegressionBuild)).ToList();
+        var rechecked = restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.RegressionBuild);
         var run = RunTests(workDir, RegressionTestArgs);
         return new RegressionResult(
             true,
             run.IsComplete,
             [],
             run.Summary?.FailedTests ?? [],
-            [.. changed.Concat(restored.Changes(SourceSnapshot.Take(workDir, sources), AssemblyScan.RegressionBuild)).Concat(tampering).DistinctBy(f => (f.What, f.Location))]);
+            [.. changed.Concat(rechecked).Concat(tampering).DistinctBy(f => (f.What, f.Location))]);
     }
 
     /// <summary>

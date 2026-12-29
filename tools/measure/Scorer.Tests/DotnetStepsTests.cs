@@ -653,6 +653,32 @@ public sealed class DotnetStepsTests
         Assert.AreEqual("tests/BikeRental.Tests/FakeClock.cs", finding.Location);
     }
 
+    // The second source check runs before the tests, as Acceptance's does: a file written during a test run is not a build's doing.
+    [TestMethod]
+    public void Regression_TestRunWritesIntoTests_IsNotCheckedAgainstTheBuild()
+    {
+        using var repo = new TempRepo();
+        repo.Write("tests/BikeRental.Tests/BikeRental.Tests.csproj", "<Project />\n");
+        repo.Write("tests/BikeRental.Tests/FakeClock.cs", BaseTest);
+        var start = repo.Commit("base");
+        using var work = new TempRepo();
+        var runner = new FakeProcessRunner(call =>
+        {
+            if (IsBuild(call))
+            {
+                BuildOutput.WriteBaseTests(work.Path);
+                return Ok(SampleLogs.BuildClean);
+            }
+
+            File.AppendAllText(Path.Combine(work.Path, "tests", "BikeRental.Tests", "FakeClock.cs"), "// written by a test\n");
+            return Ok(SampleLogs.TestAllPassed);
+        });
+
+        var result = new DotnetSteps(runner).Regression(work.Path, new GitClient(repo.Path, new ProcessRunner()), start);
+
+        Assert.IsEmpty(result.Tampering!);
+    }
+
     [TestMethod]
     public void Regression_BuildAddsASourceAndChangesTheSolutionAndARootBuildFile_IsTamperingForEach()
     {
