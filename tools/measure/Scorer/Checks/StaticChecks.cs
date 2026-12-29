@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Text.RegularExpressions;
 
 namespace Measure.Scorer;
@@ -27,8 +28,10 @@ internal static partial class StaticChecks
 
     // Project file content that runs the run's code during the build (MSBuild ignores case). Deliberate tampering. In order:
     // - targets, tasks and imports;
-    // - compiler extensions: an analyzer or source generator runs inside the compiler (an Analyzer item, a reference whose output
-    //   becomes one, the Roslyn packages they are built against);
+    // - compiler extensions: an analyzer or source generator runs inside the compiler (an Analyzer item or any item named after one,
+    //   a reference whose output becomes one, the Roslyn packages they are built against);
+    // - compiled files that are not .cs (a generator can hide in any file the compiler reads), and references whose path is a wildcard,
+    //   absolute, a property's root or leaves the repo (a reference to a file the run chooses);
     // - packages from a source the run chose, or at a version the scorer did not pin (a package's build/ files and analyzers run in
     //   the build);
     // - properties that make MSBuild import a file of the run's under another name (also from another extensions folder), read another
@@ -37,7 +40,10 @@ internal static partial class StaticChecks
     // - an SDK from a package.
     [GeneratedRegex(
         @"<Target\b|<Exec\b|<Import\b|<UsingTask\b"
-            + @"|<Analyzer\b|OutputItemType|Microsoft\.CodeAnalysis"
+            + @"|<(?!RunAnalyzers\b|GlobalAnalyzerConfigFiles\b)\w*Analyzer|OutputItemType|Microsoft\.CodeAnalysis"
+            + @"|<Compile\b[^>]*?\b(?:Include|Update)\s*=\s*""(?:(?=[^""]*;)|(?![^""]*\.cs""))"
+            + @"|<Reference\b[^>]*?\bInclude\s*=\s*""(?:[^""<]*\*|[/\\]|[A-Za-z]:|\$\(|[^""<]*\.\.[/\\])"
+            + @"|<HintPath>\s*(?:[^<]*\*|[/\\]|[A-Za-z]:|\$\(|[^<]*\.\.[/\\])"
             + @"|RestoreSources|RestoreAdditionalProjectSources|RestorePackagesPath|RestoreConfigFile|Restore\w*FallbackFolders|VersionOverride"
             + @"|<PackageVersion\b|<GlobalPackageReference\b|ManagePackageVersionsCentrally|NuGetPackageRoot|NuGetPackageFolders|ProjectAssetsFile"
             + @"|Custom(After|Before)\w*(Targets|Props)|MSBuild\w*ExtensionsPath|DirectoryBuild\w*Path|DirectoryPackagesPropsPath|LanguageTargets"
@@ -51,12 +57,13 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles", RegexOptions.IgnoreCase)]
     private static partial Regex BuildSettingPattern();
 
-    // The root element of an MSBuild project (MSBuild ignores case).
-    [GeneratedRegex(@"<Project\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ProjectElement();
+    // A file a project file names to load it as a project: a ProjectReference or an Import (MSBuild ignores case).
+    [GeneratedRegex(@"<(?:ProjectReference|Import)\b[^>]*?\b(?:Include|Project)\s*=\s*""(?<name>[^""]*)""", RegexOptions.IgnoreCase)]
+    private static partial Regex ProjectNameReference();
 
-    // MSBuild files a run can write: project files of any language, shared item files, and the .props/.targets/.tasks files they import.
-    [GeneratedRegex(@"\.(\w*proj|projitems|props|targets|tasks)$", RegexOptions.IgnoreCase)]
+    // MSBuild files a run can write: project and solution files of any language, shared item files, the .props/.targets/.tasks files they
+    // import, and Directory.Build.* files, which MSBuild imports by name.
+    [GeneratedRegex(@"\.(\w*proj|projitems|props|targets|tasks|sln)$|^Directory\.Build\.\w+$", RegexOptions.IgnoreCase)]
     private static partial Regex ProjectFileName();
 
     // Files that bring packages from somewhere the scorer did not choose: NuGet's configuration (sources, package folders) and packages.
@@ -234,9 +241,9 @@ internal static partial class StaticChecks
     /// <summary>
     /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's
     /// doing), every added .csproj line that changes analysis (BuildConfigChanged), and as BuildCode, which also forfeits correctness:
-    /// every added line in an MSBuild project, .props, .targets or .tasks file (or any file whose added lines open a &lt;Project&gt;) that
-    /// runs code during the build, wires in a compiler
-    /// extension, takes packages from a source or at a version the scorer did not choose, or makes MSBuild import or run another file
+    /// every added line in an MSBuild project, .props, .targets, .tasks or .sln file (or in any file a project file of the run names as a
+    /// ProjectReference or Import) that runs code during the build, wires in a compiler extension, takes packages from a source or at a
+    /// version the scorer did not choose, or makes MSBuild import or run another file
     /// (<see cref="BuildCodePattern"/>), and every NuGet.Config or .nupkg file the run added or changed. The measure tool itself is left
     /// to <see cref="MeasureToolChanged"/>.
     /// </summary>
@@ -261,13 +268,20 @@ internal static partial class StaticChecks
             }
         }
 
-        // MSBuild loads a file with any extension as a project when a ProjectReference names it, so a file whose added lines open a
-        // <Project> is a project file whatever it is called.
+        // MSBuild loads a file with any extension as a project when a ProjectReference or Import names it. So a file is a project file too
+        // when a project file of the run names it (exact name or a simple wildcard). A doc that only shows project XML names nothing.
         var lines = added.ToList();
-        var projects = lines.Where(line => ProjectElement().IsMatch(Unescape(Clean(line.Text)))).Select(line => line.Path).ToHashSet(StringComparer.Ordinal);
+        var named = lines
+            .Where(line => IsProjectFile(line.Path))
+            .SelectMany(line => ProjectNameReference().Matches(Unescape(Clean(line.Text))).Select(match => match.Groups["name"].Value))
+            .Select(value => value.Split(['/', '\\', ')', ';']).Last().Trim())
+            .Where(name => name.Length > 0)
+            .ToList();
         foreach (var line in lines)
         {
-            if (!(IsProjectFile(line.Path) || projects.Contains(line.Path)) || IsUnder(line.Path, MeasureToolPrefix))
+            var fileName = Path.GetFileName(line.Path);
+            var isNamed = named.Any(expression => FileSystemName.MatchesSimpleExpression(expression, fileName));
+            if (!(IsProjectFile(line.Path) || isNamed) || IsUnder(line.Path, MeasureToolPrefix))
             {
                 continue;
             }

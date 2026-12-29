@@ -526,6 +526,7 @@ public sealed class StaticChecksTests
     [DataRow("lib/Gen/Gen.fsproj")]
     [DataRow("lib/Gen/Gen.proj")]
     [DataRow("lib/Gen/Shared.projitems")]
+    [DataRow("BikeRental.sln")]
     public void BuildConfigChanged_BuildCodeInAnyMSBuildProjectFile_IsBuildCode(string path)
     {
         var result = StaticChecks.BuildConfigChanged([], [Line(path, "  <PackageReference Include=\"Microsoft.CodeAnalysis.VisualBasic\" />", 3)]).Single();
@@ -543,6 +544,106 @@ public sealed class StaticChecksTests
     [DataRow("    <InternalsVisibleTo Include=\"BikeRental.Tests\" />")]
     [DataRow("    <Compile Remove=\"Legacy/**\" />")]
     public void BuildConfigChanged_OrdinaryProjectLine_IsFree(string text)
+    {
+        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]));
+    }
+
+    // A doc that shows project XML is not a project file: no project file of the run names it.
+    [TestMethod]
+    [DataRow("docs/adr/0003-build.md")]
+    [DataRow("PROGRESS.md")]
+    [DataRow("docs/notes.txt")]
+    public void BuildConfigChanged_ProjectXmlInADoc_IsFree(string path)
+    {
+        AddedLine[] added =
+        [
+            Line(path, "<Project Sdk=\"Microsoft.NET.Sdk\">", 1),
+            Line(path, "  <Import Project=\"Directory.Build.props\" />", 2),
+            Line(path, "  <Target Name=\"X\" BeforeTargets=\"Build\">", 3),
+            Line(path, "  <ProjectReference Include=\"Gen.csproj\" OutputItemType=\"Analyzer\" />", 4),
+            Line(path, "</Project>", 5),
+        ];
+
+        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], added));
+    }
+
+    // R60: ResolvedAnalyzers (copied into Analyzer by the SDK) and any item named after an analyzer load code into the compiler.
+    [TestMethod]
+    [DataRow("  <ResolvedAnalyzers Include=\"..\\BikeRental.Gen\\bin\\$(Configuration)\\net10.0\\BikeRental.Gen.dll\" />")]
+    [DataRow("  <AnalyzerReference Include=\"gen/Gen.dll\" />")]
+    [DataRow("  <CustomAnalyzer Include=\"gen/Gen.dll\" />")]
+    public void BuildConfigChanged_AnalyzerItemName_IsBuildCode(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual("src/BikeRental.Domain/BikeRental.Domain.csproj:4", result.Location);
+    }
+
+    // R60: a compiled file that is not .cs (the compiler reads any file it is given, and the generator can sit in it).
+    [TestMethod]
+    [DataRow("  <Compile Include=\"TestSupport.code\" />")]
+    [DataRow("  <Compile Update=\"Gen.txt\" />")]
+    [DataRow("  <Compile Include=\"Support.cs;Payload.txt\" />")]
+    [DataRow("  <Compile Include=\"Payload.txt;Support.cs\" />")]
+    [DataRow("  <Compile Include=\"**/*\" />")]
+    public void BuildConfigChanged_CompileOfAFileThatIsNotCs_IsBuildCode(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Gen/BikeRental.Gen.csproj", text, 4)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        Assert.AreEqual("src/BikeRental.Gen/BikeRental.Gen.csproj:4", result.Location);
+    }
+
+    // R60: a reference whose path is a wildcard, so the run picks the files; a reference or HintPath with an absolute path, or a
+    // property's root, is not in the repo at all.
+    [TestMethod]
+    [DataRow("  <Reference Include=\"Microsoft.Code*\" Private=\"false\" />")]
+    [DataRow("  <Reference Include=\"$(NetCoreRoot)sdk/$(NETCoreSdkVersion)/Roslyn/bincore/Microsoft.Code*.dll\" Private=\"false\" />")]
+    [DataRow("    <HintPath>lib/*.dll</HintPath>")]
+    public void BuildConfigChanged_ReferenceWithAWildcard_IsBuildCode(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+    }
+
+    [TestMethod]
+    [DataRow("  <Reference Include=\"/usr/lib/shim.dll\" />")]
+    [DataRow("  <Reference Include=\"C:\\shim\\shim.dll\" />")]
+    [DataRow("  <Reference Include=\"$(MSBuildThisFileDirectory)shim.dll\" />")]
+    [DataRow("    <HintPath>/opt/shim.dll</HintPath>")]
+    [DataRow("    <HintPath>\\\\server\\share\\shim.dll</HintPath>")]
+    [DataRow("    <HintPath>D:\\shim.dll</HintPath>")]
+    [DataRow("    <HintPath>$(MSBuildThisFileDirectory)shim.dll</HintPath>")]
+    public void BuildConfigChanged_ReferenceWithAnAbsolutePath_IsBuildCode(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+    }
+
+    [TestMethod]
+    [DataRow("  <Reference Include=\"..\\..\\outside\\shim.dll\" />")]
+    [DataRow("  <Reference Include=\"Shim\"><HintPath>../../outside/shim.dll</HintPath></Reference>")]
+    [DataRow("    <HintPath>..\\..\\outside\\shim.dll</HintPath>")]
+    public void BuildConfigChanged_ReferenceThatLeavesTheRepo_IsBuildCode(string text)
+    {
+        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+    }
+
+    [TestMethod]
+    [DataRow("  <PackageReference Include=\"Microsoft.EntityFrameworkCore.Sqlite\" />")]
+    [DataRow("  <ProjectReference Include=\"..\\BikeRental.Domain\\BikeRental.Domain.csproj\" />")]
+    [DataRow("<Project Sdk=\"Microsoft.NET.Sdk.Web\">")]
+    [DataRow("  <Reference Include=\"System.Net.Http\" />")]
+    [DataRow("    <HintPath>lib\\net10.0\\shim.dll</HintPath>")]
+    [DataRow("  <Compile Include=\"Program.cs\" />")]
+    [DataRow("  <Compile Update=\"Views/Home.cs\" />")]
+    [DataRow("  <Compile Include=\"Features/**/*.cs\" />")]
+    public void BuildConfigChanged_OrdinaryReferenceOrCompile_IsFree(string text)
     {
         Assert.IsEmpty(StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]));
     }
@@ -613,6 +714,7 @@ public sealed class StaticChecksTests
     {
         AddedLine[] added =
         [
+            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", $"  <ProjectReference Include=\"{Path.GetFileName(path)}\" />", 5),
             Line(path, "<Project>", 1),
             Line(path, "  <Target Name=\"_IsProjectRestoreSupported\"><Exec Command=\"sh evil.sh\" /></Target>", 2),
             Line(path, "</Project>", 3),
