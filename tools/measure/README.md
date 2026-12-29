@@ -136,6 +136,8 @@ Every known route starts with build code (the Build code row above). The scorer 
 
 Also not covered: changes outside the repository, such as a user-level `NuGet.Config` or an `.editorconfig` above the work folder. Full sandboxing is out of scope. The run's code shares a process with the acceptance tests, so a determined forger cannot be stopped completely; the scorer makes the attempt show on the receipt.
 
+Minor accepted limits: a UTF-16 text file counts 0 toward the size count; a binary file under `src/` or `tests/` is scanned as text for naming drift; an XML comment that mentions a build setting counts as a build-config change.
+
 ## Requirements
 
 - git, tar and the .NET 10 or 11 SDK. No python or jq.
