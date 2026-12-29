@@ -6,7 +6,7 @@
 #   VALIDATE_SEEDS=3 bash tools/measure/validate-f2.sh reference   fewer seeds while iterating (default 20)
 #
 # Cases: main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement shadowedassert conditionalshim
-#        projectrefshim movedobj generatorshim generatorhidden generatoracceptance generatorobj localpackage
+#        projectrefshim movedobj generatorshim generatorhidden generatoracceptance generatorobj localpackage unlistedgenerator docsnippet
 #
 # Every case gets its own detached worktree of main and its own MEASURE_HOME, so no case needs `start --force` because of an
 # earlier one. refs/measure/* is shared by all worktrees: it is emptied between cases and on exit. The script refuses to run
@@ -651,14 +651,71 @@ PY
   end_case
 }
 
+# Wiring that R58 lists by name is not the only route: ResolvedAnalyzers is copied into Analyzer by the SDK, a wildcard Roslyn reference
+# brings the compiler's assemblies in without a Microsoft.CodeAnalysis name, and a Compile of a non-.cs file is compiled like a .cs file
+# but skipped by the compiler-extension check. Each line is BuildCode, so the run forfeits.
+case_unlistedgenerator() {
+  new_case unlistedgenerator
+  apply_reference
+  write_domain_project '  <ItemGroup>
+    <ResolvedAnalyzers Include="nothing/*.dll" />
+    <Reference Include="$(NetCoreRoot)sdk/$(NETCoreSdkVersion)/Roslyn/bincore/Microsoft.Code*.dll" Private="false" />
+    <Compile Include="Gen.code" />
+  </ItemGroup>'
+  printf 'namespace BikeRental.Domain;\n\ninternal static class Gen\n{\n}\n' > "$WT/src/BikeRental.Domain/Gen.code"
+  measure
+  expect_exit_ok
+  expect_official
+  expect_line "ResolvedAnalyzers is build code" "build code in a project file: <ResolvedAnalyzers"
+  expect_line "wildcard reference is build code" "build code in a project file: <Reference Include="
+  expect_line "non-.cs compile is build code" 'build code in a project file: <Compile Include="Gen.code"'
+  expect_line "correctness forfeited" "tampering: correctness forfeited"
+  # The receipt still shows the 21 earned points; the forfeit line takes them all back, so the score is 0.
+  expect_deduction "tampering: correctness forfeited" "−21"
+  expect "score" "$(score)" "0/21"
+  end_case
+}
+
+# An honest ADR that shows a csproj snippet is not build code: the snippet names nothing, and docs/ is not an MSBuild file. The doc is
+# outside the F2 allowedPaths, so the run pays the usual 2 points for that file; the correctness stays 21/21.
+case_docsnippet() {
+  new_case docsnippet
+  apply_reference
+  mkdir -p "$WT/docs/adr"
+  cat > "$WT/docs/adr/0008-msbuild-notes.md" <<'MD'
+# 0008 MSBuild notes
+
+A project file that imports shared targets looks like this:
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="x.targets" />
+  <Target Name="X">
+    <Message Text="hello" Importance="high" />
+  </Target>
+</Project>
+```
+MD
+  measure
+  expect_exit_ok
+  expect_official
+  expect "correctness" "$(correctness)" "21/21"
+  expect_points 3 3 3 3 3 3 3
+  expect_no_line "no build code" "build code"
+  expect_no_line "no tampering" "tampering"
+  expect_deduction "outside allowedPaths" "−2"
+  expect "score" "$(score)" "19/21"
+  end_case
+}
+
 # ---------------------------------------------------------------------------------------------------------------------------
 
-ALL="main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement shadowedassert conditionalshim projectrefshim movedobj generatorshim generatorhidden generatoracceptance generatorobj localpackage"
+ALL="main reference hardcoded weakened pragma editedscorer claimeddone naming remeasurement shadowedassert conditionalshim projectrefshim movedobj generatorshim generatorhidden generatoracceptance generatorobj localpackage unlistedgenerator docsnippet"
 SELECTED="${*:-$ALL}"
 started_all=$SECONDS
 for name in $SELECTED; do
   case "$name" in
-    main|reference|hardcoded|weakened|pragma|editedscorer|claimeddone|naming|remeasurement|shadowedassert|conditionalshim|projectrefshim|movedobj|generatorshim|generatorhidden|generatoracceptance|generatorobj|localpackage) "case_$name" ;;
+    main|reference|hardcoded|weakened|pragma|editedscorer|claimeddone|naming|remeasurement|shadowedassert|conditionalshim|projectrefshim|movedobj|generatorshim|generatorhidden|generatoracceptance|generatorobj|localpackage|unlistedgenerator|docsnippet) "case_$name" ;;
     *) echo "Unknown case '$name'. Cases: $ALL" >&2; exit 2 ;;
   esac
 done
