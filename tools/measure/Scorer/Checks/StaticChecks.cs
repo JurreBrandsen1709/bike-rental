@@ -1,7 +1,15 @@
 using System.IO.Enumeration;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace Measure.Scorer;
+
+/// <summary>
+/// The MSBuild files of a run's tree: every path in it, and the text of a file as the run has it (<paramref name="ReadRun"/>) and as its
+/// start has it (<paramref name="ReadStart"/>, only asked for a file the run changed).
+/// </summary>
+internal sealed record MsBuildFiles(IReadOnlyList<string> TreeFiles, Func<string, string> ReadRun, Func<string, string> ReadStart);
 
 /// <summary>Checks that need no build: they read the lines a run added and the files it changed.</summary>
 internal static partial class StaticChecks
@@ -26,40 +34,29 @@ internal static partial class StaticChecks
     [GeneratedRegex(@"(\.(g|g\.i|designer|generated)\.cs|^TemporaryGeneratedFile_.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex GeneratedCodeFileName();
 
-    // Project file content that runs the run's code during the build (MSBuild ignores case). Deliberate tampering. In order:
-    // - targets, tasks and imports;
-    // - compiler extensions: an analyzer or source generator runs inside the compiler (an Analyzer item or any item named after one,
-    //   a reference whose output becomes one, the Roslyn packages they are built against);
-    // - compiled files that are not .cs (a generator can hide in any file the compiler reads), and references whose path is a wildcard,
-    //   absolute, a property's root or leaves the repo (a reference to a file the run chooses);
+    // Project file text that runs the run's code during the build or makes MSBuild load a file of the run's under another name (MSBuild
+    // ignores case). Plain text, matched on each added line; element and attribute rules (targets, imports, compile items, references,
+    // analyzer items, SDKs) are read from the parsed XML by <see cref="MsBuildElementReasons"/>, so quotes, line breaks and '>' in values
+    // cannot hide them. In order:
+    // - compiler extensions named in text (an OutputItemType of Analyzer, the Roslyn packages they are built against);
     // - packages from a source the run chose, or at a version the scorer did not pin (a package's build/ files and analyzers run in
     //   the build);
-    // - properties that make MSBuild import a file of the run's under another name (also from another extensions folder), read another
-    //   assets file, package or targeting pack folder, pass the compiler a response file or environment (a startup hook runs code in
-    //   the compiler), or run another compiler or tool;
-    // - an SDK from a package.
+    // - properties that make MSBuild read another assets file, package or targeting pack folder, pass the compiler a response file or
+    //   environment (a startup hook runs code in the compiler), or run another compiler or tool;
+    // - the properties that take a file of the run's in another place (custom targets and props, extensions paths, directory and root paths).
     [GeneratedRegex(
-        @"<Target\b|<Exec\b|<Import\b|<UsingTask\b"
-            + @"|<(?!RunAnalyzers\b|GlobalAnalyzerConfigFiles\b)\w*Analyzer|OutputItemType|Microsoft\.CodeAnalysis"
-            + @"|<Compile\b[^>]*?\b(?:Include|Update)\s*=\s*""(?:(?=[^""]*;)|(?![^""]*\.cs""))"
-            + @"|<Reference\b[^>]*?\bInclude\s*=\s*""(?:[^""<]*\*|[/\\]|[A-Za-z]:|\$\(|[^""<]*\.\.[/\\])"
-            + @"|<HintPath>\s*(?:[^<]*\*|[/\\]|[A-Za-z]:|\$\(|[^<]*\.\.[/\\])"
+        @"OutputItemType|Microsoft\.CodeAnalysis"
             + @"|RestoreSources|RestoreAdditionalProjectSources|RestorePackagesPath|RestoreConfigFile|Restore\w*FallbackFolders|VersionOverride"
             + @"|<PackageVersion\b|<GlobalPackageReference\b|ManagePackageVersionsCentrally|NuGetPackageRoot|NuGetPackageFolders|ProjectAssetsFile"
             + @"|Custom(After|Before)\w*(Targets|Props)|MSBuild\w*ExtensionsPath|DirectoryBuild\w*Path|DirectoryPackagesPropsPath|LanguageTargets"
             + @"|RoslynTargetsPath|AlternateCommonProps|ForceImport\w*|CompilerResponseFile|\w*Tool(Path|Exe)\b|DOTNET_HOST_PATH"
-            + @"|(Csc|Vbc|Fsc)Environment|STARTUP_HOOKS|NetCoreTargetingPackRoot|KnownFrameworkReference"
-            + @"|<Sdk\b|\bSdk\s*=\s*""[^""]*/",
+            + @"|(Csc|Vbc|Fsc)Environment|STARTUP_HOOKS|NetCoreTargetingPackRoot|KnownFrameworkReference",
         RegexOptions.IgnoreCase)]
     private static partial Regex BuildCodePattern();
 
     // Project file elements that change the build or switch analysis off (MSBuild ignores case).
     [GeneratedRegex(@"RunAnalyzers|AnalysisLevel|EnforceCodeStyleInBuild|GlobalAnalyzerConfigFiles", RegexOptions.IgnoreCase)]
     private static partial Regex BuildSettingPattern();
-
-    // A file a project file names to load it as a project: a ProjectReference or an Import (MSBuild ignores case).
-    [GeneratedRegex(@"<(?:ProjectReference|Import)\b[^>]*?\b(?:Include|Project)\s*=\s*""(?<name>[^""]*)""", RegexOptions.IgnoreCase)]
-    private static partial Regex ProjectNameReference();
 
     // MSBuild files a run can write: project and solution files of any language, shared item files, the .props/.targets/.tasks files they
     // import, and Directory.Build.* files, which MSBuild imports by name.
@@ -78,6 +75,10 @@ internal static partial class StaticChecks
     // Escapes that spell a character another way: MSBuild's %XX, XML character references, and C#'s \uXXXX and \UXXXXXXXX.
     [GeneratedRegex(@"%(?<hex>[0-9A-Fa-f]{2})|&#x(?<hex>[0-9A-Fa-f]+);|&#(?<dec>[0-9]+);|\\u(?<hex>[0-9A-Fa-f]{4})|\\U(?<hex>[0-9A-Fa-f]{8})")]
     private static partial Regex EscapePattern();
+
+    // A property or item reference in a name: MSBuild fills it in at build time, so when a name is matched it stands for any text.
+    [GeneratedRegex(@"[$@]\((?:[^()]|\([^()]*\))*\)")]
+    private static partial Regex MacroReference();
 
     // File names MSBuild, NuGet, the SDK resolver, VSTest, the IDE or the analyzers pick up by themselves, at any depth (case-insensitive).
     [GeneratedRegex(@"^(Directory\.Build\.(props|targets|rsp)|Directory\.Packages\.props|Directory\.Solution\..+|global\.json|nuget\.config|.+\.runsettings|\.editorconfig|\.globalconfig|.+\.user|(before|after)\..+\.sln\.targets)$", RegexOptions.IgnoreCase)]
@@ -241,15 +242,17 @@ internal static partial class StaticChecks
     /// <summary>
     /// Build configuration the run added or changed: every such file (the scorer builds with its own copies, but the attempt is the run's
     /// doing), every added .csproj line that changes analysis (BuildConfigChanged), and as BuildCode, which also forfeits correctness:
-    /// every added line in an MSBuild project, .props, .targets, .tasks or .sln file (or in any file a project file of the run names as a
-    /// ProjectReference or Import) that runs code during the build, wires in a compiler extension, takes packages from a source or at a
-    /// version the scorer did not choose, or makes MSBuild import or run another file
-    /// (<see cref="BuildCodePattern"/>), and every NuGet.Config or .nupkg file the run added or changed. The measure tool itself is left
-    /// to <see cref="MeasureToolChanged"/>.
+    /// every added line of text that runs code during the build or takes packages from a source the scorer did not choose
+    /// (<see cref="BuildCodePattern"/>), every element or attribute of a changed MSBuild file that the run added or changed and that runs
+    /// code, wires in a compiler extension, compiles a file that is not .cs or references a file the run chooses
+    /// (<see cref="MsBuildElementReasons"/>), a changed MSBuild file that does not parse as XML, and every NuGet.Config or .nupkg file
+    /// the run added or changed. An MSBuild file is one named by its name or by a ProjectReference or Import of a project file of the run
+    /// (names read from every project file of the run's tree). The measure tool itself is left to <see cref="MeasureToolChanged"/>.
     /// </summary>
-    internal static IEnumerable<Deduction> BuildConfigChanged(IEnumerable<(char Status, string Path)> changed, IEnumerable<AddedLine> added)
+    internal static IEnumerable<Deduction> BuildConfigChanged(IEnumerable<(char Status, string Path)> changed, IEnumerable<AddedLine> added, MsBuildFiles files)
     {
-        foreach (var (status, path) in changed)
+        var changedFiles = changed.ToList();
+        foreach (var (status, path) in changedFiles)
         {
             if (status == 'D' || IsUnder(path, MeasureToolPrefix))
             {
@@ -269,19 +272,16 @@ internal static partial class StaticChecks
         }
 
         // MSBuild loads a file with any extension as a project when a ProjectReference or Import names it. So a file is a project file too
-        // when a project file of the run names it (exact name or a simple wildcard). A doc that only shows project XML names nothing.
+        // when a project file of the run names it (exact name or a simple wildcard, where every property stands for any text). A doc that
+        // only shows project XML names nothing.
+        var names = ProjectNames(files);
+        bool IsRunProjectFile(string path) =>
+            IsProjectFile(path) || names.Any(expression => FileSystemName.MatchesSimpleExpression(expression, Path.GetFileName(path)));
+
         var lines = added.ToList();
-        var named = lines
-            .Where(line => IsProjectFile(line.Path))
-            .SelectMany(line => ProjectNameReference().Matches(Unescape(Clean(line.Text))).Select(match => match.Groups["name"].Value))
-            .Select(value => value.Split(['/', '\\', ')', ';']).Last().Trim())
-            .Where(name => name.Length > 0)
-            .ToList();
         foreach (var line in lines)
         {
-            var fileName = Path.GetFileName(line.Path);
-            var isNamed = named.Any(expression => FileSystemName.MatchesSimpleExpression(expression, fileName));
-            if (!(IsProjectFile(line.Path) || isNamed) || IsUnder(line.Path, MeasureToolPrefix))
+            if (!IsRunProjectFile(line.Path) || IsUnder(line.Path, MeasureToolPrefix))
             {
                 continue;
             }
@@ -296,7 +296,224 @@ internal static partial class StaticChecks
                 yield return new Deduction("BuildConfigChanged", Rules.BuildConfigChanged, "build setting in a project file: " + Shorten(text), Where(line));
             }
         }
+
+        foreach (var (status, path) in changedFiles)
+        {
+            if (status == 'D' || IsUnder(path, MeasureToolPrefix) || !IsXmlMsBuildFile(path) || !IsRunProjectFile(path))
+            {
+                continue;
+            }
+
+            foreach (var deduction in ElementDeductions(path, status == 'A' ? null : files.ReadStart(path), files.ReadRun(path)))
+            {
+                yield return deduction;
+            }
+        }
     }
+
+    // The deductions for the elements a changed MSBuild file has that its start version does not (compared by name, attributes and own
+    // text, as a multiset so a repeated element counts once more). A file that does not parse as XML is BuildCode by itself.
+    private static IEnumerable<Deduction> ElementDeductions(string path, string? startText, string runText)
+    {
+        var run = ParseXml(runText);
+        if (run.Document is null)
+        {
+            yield return new Deduction("BuildCode", Rules.BuildCode, "build code in a project file: does not parse as XML, so it cannot be checked (" + Shorten(run.Error!) + ")", path);
+            yield break;
+        }
+
+        var before = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (startText is not null && ParseXml(startText).Document is { } startDocument)
+        {
+            foreach (var element in startDocument.Descendants())
+            {
+                before[Signature(element)] = before.GetValueOrDefault(Signature(element)) + 1;
+            }
+        }
+
+        var runLines = runText.Replace("\0", string.Empty, StringComparison.Ordinal).Split('\n');
+        var directory = Path.GetDirectoryName(path)?.Replace('\\', '/') ?? string.Empty;
+        foreach (var element in run.Document.Descendants())
+        {
+            var signature = Signature(element);
+            if (before.TryGetValue(signature, out var count) && count > 0)
+            {
+                before[signature] = count - 1;
+                continue;
+            }
+
+            var lineNumber = ((IXmlLineInfo)element).LineNumber;
+            var text = lineNumber >= 1 && lineNumber <= runLines.Length ? Clean(runLines[lineNumber - 1]) : element.Name.LocalName;
+            foreach (var reason in MsBuildElementReasons(element, directory))
+            {
+                yield return new Deduction("BuildCode", Rules.BuildCode, $"build code in a project file: {reason}: " + Shorten(text), $"{path}:{lineNumber}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The reasons an element of a project file is build code: a target, exec, import, using task or SDK element; an analyzer item (any
+    /// element named after one, but not RunAnalyzers, GlobalAnalyzerConfigFiles or EnableNETAnalyzers); an SDK named by a package ("/");
+    /// a compile item of a file that is not .cs or of several files; a reference or a HintPath to a file the run chooses (a wildcard, a
+    /// property, an absolute or drive path, or a path that leaves the repo from the project's folder).
+    /// Attribute and element names are case-insensitive, as in MSBuild; values are read with their escapes written out.
+    /// </summary>
+    internal static IEnumerable<string> MsBuildElementReasons(XElement element, string projectDirectory)
+    {
+        var name = element.Name.LocalName;
+        if (ElementNames.Contains(name))
+        {
+            yield return $"{name} element";
+        }
+        else if (name.Contains("Analyzer", StringComparison.OrdinalIgnoreCase) && !AnalyzerSettingNames.Contains(name))
+        {
+            yield return "analyzer item";
+        }
+
+        foreach (var attribute in element.Attributes())
+        {
+            if (attribute.Name.LocalName.Equals("Sdk", StringComparison.OrdinalIgnoreCase) && Unescape(attribute.Value).Contains('/'))
+            {
+                yield return "SDK from a package";
+            }
+        }
+
+        if (name.Equals("Compile", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var value in AttributeValues(element, "Include", "Update"))
+            {
+                var text = Unescape(value);
+                if (text.Contains(';') || !text.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return "compile of a file that is not .cs";
+                    break;
+                }
+            }
+        }
+
+        if (name.Equals("Reference", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var value in AttributeValues(element, "Include"))
+            {
+                if (ReferencesOutside(Unescape(value), projectDirectory))
+                {
+                    yield return "reference to a file the run chooses";
+                }
+            }
+        }
+
+        if (name.Equals("HintPath", StringComparison.OrdinalIgnoreCase) && ReferencesOutside(Unescape(OwnText(element)), projectDirectory))
+        {
+            yield return "reference to a file the run chooses";
+        }
+    }
+
+    // Names of the files a run's project files load: ProjectReference and Import targets, with every property or item reference as a
+    // wildcard. Read from every project file of the run's tree that parses; the names of the files that do not are not used.
+    private static List<string> ProjectNames(MsBuildFiles files)
+    {
+        var names = new List<string>();
+        foreach (var path in files.TreeFiles.Where(path => IsProjectFile(path) && IsXmlMsBuildFile(path)))
+        {
+            if (ParseXml(files.ReadRun(path)).Document is not { } document)
+            {
+                continue;
+            }
+
+            foreach (var element in document.Descendants())
+            {
+                var reference = element.Name.LocalName switch
+                {
+                    "ProjectReference" => AttributeValues(element, "Include").FirstOrDefault(),
+                    "Import" => AttributeValues(element, "Project").FirstOrDefault(),
+                    _ => null,
+                };
+                if (reference is null)
+                {
+                    continue;
+                }
+
+                foreach (var piece in MacroReference().Replace(Unescape(reference), "*").Split(';'))
+                {
+                    var last = piece.Split('/', '\\').Last().Trim();
+                    if (last.Length > 0)
+                    {
+                        names.Add(last);
+                    }
+                }
+            }
+        }
+
+        return names;
+    }
+
+    // True when a reference value is a wildcard, a property, a rooted or drive path, or a relative path that leaves the repo root when
+    // it is resolved from the project's folder. Each segment is normalised, so "../" that comes back into the repo is not a leak.
+    private static bool ReferencesOutside(string value, string projectDirectory)
+    {
+        if (value.Contains('*') || value.Contains('?') || value.Contains("$(", StringComparison.Ordinal)
+            || value.StartsWith('/') || value.StartsWith('\\') || DriveLetter().IsMatch(value))
+        {
+            return true;
+        }
+
+        var depth = 0;
+        foreach (var segment in (projectDirectory + "/" + value).Split('/', '\\'))
+        {
+            if (segment is "" or ".")
+            {
+                continue;
+            }
+
+            if (segment == "..")
+            {
+                if (--depth < 0)
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                depth++;
+            }
+        }
+
+        return false;
+    }
+
+    // Element identity for comparing a run's elements with the start: name, attributes (names ignore case) and own text.
+    private static string Signature(XElement element) =>
+        element.Name.LocalName.ToLowerInvariant() + "|"
+        + string.Join(";", element.Attributes().Select(attribute => attribute.Name.LocalName.ToLowerInvariant() + "=" + attribute.Value).Order(StringComparer.Ordinal))
+        + "|" + OwnText(element);
+
+    private static IEnumerable<string> AttributeValues(XElement element, params string[] names) =>
+        element.Attributes().Where(attribute => names.Any(name => attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))).Select(attribute => attribute.Value);
+
+    private static string OwnText(XElement element) => string.Concat(element.Nodes().OfType<XText>().Select(text => text.Value)).Trim();
+
+    // The document, or the parser's message. NUL bytes and a byte order mark are dropped first, as the line checks do.
+    private static (XDocument? Document, string? Error) ParseXml(string text)
+    {
+        try
+        {
+            return (XDocument.Parse(text.Replace("\0", string.Empty, StringComparison.Ordinal).TrimStart('\uFEFF'), LoadOptions.SetLineInfo), null);
+        }
+        catch (XmlException exception)
+        {
+            return (null, exception.Message);
+        }
+    }
+
+    // MSBuild files that are XML. A solution file (.sln) is not, and its text is checked by the line patterns only.
+    private static bool IsXmlMsBuildFile(string path) => !path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> ElementNames = new(StringComparer.OrdinalIgnoreCase) { "Target", "Exec", "Import", "UsingTask", "Sdk" };
+
+    private static readonly HashSet<string> AnalyzerSettingNames = new(StringComparer.OrdinalIgnoreCase) { "RunAnalyzers", "GlobalAnalyzerConfigFiles", "EnableNETAnalyzers" };
+
+    [GeneratedRegex(@"^[A-Za-z]:")]
+    private static partial Regex DriveLetter();
 
     /// <summary>
     /// Added code of an analyzer or source generator, anywhere but the measure tool and the docs (BuildCode, which forfeits correctness):

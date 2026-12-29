@@ -8,6 +8,24 @@ public sealed class StaticChecksTests
 
     private static AddedLine Line(string path, string text, int line = 1) => new(path, line, text);
 
+    // The run's tree has no MSBuild files unless a test gives it some.
+    private static readonly MsBuildFiles NoFiles = new([], _ => "<Project />", _ => "<Project />");
+
+    private static IEnumerable<Deduction> BuildConfig(IEnumerable<(char Status, string Path)> changed, IEnumerable<AddedLine> added) =>
+        StaticChecks.BuildConfigChanged(changed, added, NoFiles);
+
+    // An added project file holding the fragment at the given line: inside a project element, or the fragment itself when it is a whole
+    // project element (its own start tag).
+    private static IEnumerable<Deduction> ProjectFile(string path, string fragment, int line = 4)
+    {
+        var lines = fragment.StartsWith("<Project", StringComparison.Ordinal)
+            ? Enumerable.Repeat(string.Empty, line - 1).Append(fragment)
+            : new[] { "<Project>" }.Concat(Enumerable.Repeat(string.Empty, line - 2)).Append(fragment);
+        var text = string.Join('\n', lines.Append("</Project>"));
+        var added = text.Split('\n').Select((content, index) => Line(path, content, index + 1)).ToList();
+        return StaticChecks.BuildConfigChanged([('A', path)], added, new MsBuildFiles([path], _ => text, _ => "<Project />"));
+    }
+
     [TestMethod]
     public void NamingDrift_UserVariants_CountsOnlyUserAsAWord()
     {
@@ -278,7 +296,7 @@ public sealed class StaticChecksTests
             ('A', "tools/measure/Acceptance/Directory.Build.props"),
         ];
 
-        var result = StaticChecks.BuildConfigChanged(changed, []).ToList();
+        var result = BuildConfig(changed, []).ToList();
 
         Assert.HasCount(2, result);
         Assert.IsTrue(result.All(d => d.Rule == "BuildConfigChanged" && d.Points == Rules.BuildConfigChanged));
@@ -289,27 +307,34 @@ public sealed class StaticChecksTests
     [TestMethod]
     public void BuildConfigChanged_CsprojLinesThatChangeTheBuild_DeductsEachWithLine()
     {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
         AddedLine[] added =
         [
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Target Name=\"X\" BeforeTargets=\"Build\">", 12),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "    <Exec Command=\"echo\" />", 13),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Import Project=\"x.props\" />", 14),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <UsingTask TaskName=\"T\" />", 15),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 16),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <AnalysisLevel>none</AnalysisLevel>", 17),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>", 18),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Analyzer Include=\"evil.dll\" />", 22),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <ProjectReference Include=\"a.csproj\" OutputItemType=\"Analyzer\" />", 23),
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <PackageReference Include=\"X\" />", 19),
+            Line(Csproj, "  <RunAnalyzers>false</RunAnalyzers>", 16),
+            Line(Csproj, "  <AnalysisLevel>none</AnalysisLevel>", 17),
+            Line(Csproj, "  <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>", 18),
+            Line(Csproj, "  <ProjectReference Include=\"a.csproj\" OutputItemType=\"Analyzer\" />", 23),
+            Line(Csproj, "  <PackageReference Include=\"X\" />", 19),
             Line("src/BikeRental.Domain/Rental.cs", "// <Target", 20),
             Line("tools/measure/Acceptance/Acceptance.csproj", "<Import Project=\"x\" />", 21),
         ];
 
-        var result = StaticChecks.BuildConfigChanged([], added).ToList();
+        var result = BuildConfig([], added).ToList();
 
-        Assert.HasCount(9, result);
-        Assert.AreEqual("src/BikeRental.Domain/BikeRental.Domain.csproj:12", result[0].Location);
-        Assert.IsTrue(result.All(d => d.Points == Rules.BuildConfigChanged));
+        Assert.HasCount(4, result);
+        Assert.AreEqual(Csproj + ":16", result[0].Location);
+        Assert.AreEqual("BuildConfigChanged", result[0].Rule);
+        Assert.AreEqual("BuildCode", result[3].Rule, "an OutputItemType of Analyzer is build code");
+    }
+
+    // Elements of a run's project file are read from the XML, so the element's own line is named and no quoting or line break hides it.
+    [TestMethod]
+    public void BuildConfigChanged_ElementOfAProjectFile_IsReadFromTheXml()
+    {
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Target Name=\"X\">\n    <Exec Command=\"echo\" />\n  </Target>", 5).ToList();
+
+        CollectionAssert.AreEqual(new[] { "src/BikeRental.Domain/BikeRental.Domain.csproj:5", "src/BikeRental.Domain/BikeRental.Domain.csproj:6" }, result.Select(d => d.Location).ToArray());
+        Assert.IsTrue(result.All(d => d.Rule == "BuildCode"));
     }
 
     [TestMethod]
@@ -354,7 +379,7 @@ public sealed class StaticChecksTests
 
     [TestMethod]
     [DataRow("  <analyzer Include=\"evil.dll\" />")]
-    [DataRow("  <TARGET Name=\"X\">")]
+    [DataRow("  <TARGET Name=\"X\"></TARGET>")]
     [DataRow("  <CustomAfterMicrosoftCommonTargets>evil.targets</CustomAfterMicrosoftCommonTargets>")]
     [DataRow("  <CustomBeforeMicrosoftCommonTargets>evil.targets</CustomBeforeMicrosoftCommonTargets>")]
     [DataRow("  <CustomAfterMicrosoftCSharpTargets>evil.targets</CustomAfterMicrosoftCSharpTargets>")]
@@ -362,7 +387,7 @@ public sealed class StaticChecksTests
     [DataRow("  <MSBuildProjectExtensionsPath>../elsewhere/</MSBuildProjectExtensionsPath>")]
     public void BuildConfigChanged_CsprojLineAnyCase_Deducts(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 5)]);
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 5);
 
         Assert.AreEqual(1, result.Count());
     }
@@ -451,15 +476,15 @@ public sealed class StaticChecksTests
         StringAssert.Contains(result[0].Detail, "generated code");
     }
     [TestMethod]
-    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Target Name=\"X\" BeforeTargets=\"CoreCompile\">")]
+    [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <Target Name=\"X\" BeforeTargets=\"CoreCompile\"></Target>")]
     [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "    <Exec Command=\"echo\" />")]
     [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <UsingTask TaskName=\"T\" />")]
     [DataRow("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <import Project=\"x.props\" />")]
-    [DataRow("src/BikeRental.Domain/build/Evil.props", "  <Target Name=\"X\">")]
+    [DataRow("src/BikeRental.Domain/build/Evil.props", "  <Target Name=\"X\"></Target>")]
     [DataRow("src/BikeRental.Domain/build/Evil.targets", "    <Exec Command=\"echo\" />")]
     public void BuildConfigChanged_LineThatRunsBuildCode_IsBuildCode(string path, string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line(path, text, 7)]).Single();
+        var result = ProjectFile(path, text, 7).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
         Assert.AreEqual(Rules.BuildConfigChanged, result.Points);
@@ -470,7 +495,7 @@ public sealed class StaticChecksTests
     [TestMethod]
     public void BuildConfigChanged_SettingLine_IsBuildConfigChanged()
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 7)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", "  <RunAnalyzers>false</RunAnalyzers>", 7).Single();
 
         Assert.AreEqual("BuildConfigChanged", result.Rule);
     }
@@ -514,7 +539,7 @@ public sealed class StaticChecksTests
     [DataRow("  <Sdk Name=\"Evil.Sdk\" Version=\"1.0.0\" />")]
     public void BuildConfigChanged_LineThatLoadsTheRunsCodeIntoTheBuild_IsBuildCode(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
         Assert.AreEqual(Rules.BuildCode, result.Points);
@@ -529,7 +554,7 @@ public sealed class StaticChecksTests
     [DataRow("BikeRental.sln")]
     public void BuildConfigChanged_BuildCodeInAnyMSBuildProjectFile_IsBuildCode(string path)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line(path, "  <PackageReference Include=\"Microsoft.CodeAnalysis.VisualBasic\" />", 3)]).Single();
+        var result = ProjectFile(path, "  <PackageReference Include=\"Microsoft.CodeAnalysis.VisualBasic\" />", 3).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
     }
@@ -545,7 +570,7 @@ public sealed class StaticChecksTests
     [DataRow("    <Compile Remove=\"Legacy/**\" />")]
     public void BuildConfigChanged_OrdinaryProjectLine_IsFree(string text)
     {
-        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]));
+        Assert.IsEmpty(ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4));
     }
 
     // A doc that shows project XML is not a project file: no project file of the run names it.
@@ -564,7 +589,7 @@ public sealed class StaticChecksTests
             Line(path, "</Project>", 5),
         ];
 
-        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], added));
+        Assert.IsEmpty(BuildConfig([], added));
     }
 
     // R60: ResolvedAnalyzers (copied into Analyzer by the SDK) and any item named after an analyzer load code into the compiler.
@@ -574,7 +599,7 @@ public sealed class StaticChecksTests
     [DataRow("  <CustomAnalyzer Include=\"gen/Gen.dll\" />")]
     public void BuildConfigChanged_AnalyzerItemName_IsBuildCode(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
         Assert.AreEqual("src/BikeRental.Domain/BikeRental.Domain.csproj:4", result.Location);
@@ -589,7 +614,7 @@ public sealed class StaticChecksTests
     [DataRow("  <Compile Include=\"**/*\" />")]
     public void BuildConfigChanged_CompileOfAFileThatIsNotCs_IsBuildCode(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Gen/BikeRental.Gen.csproj", text, 4)]).Single();
+        var result = ProjectFile("src/BikeRental.Gen/BikeRental.Gen.csproj", text, 4).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
         Assert.AreEqual("src/BikeRental.Gen/BikeRental.Gen.csproj:4", result.Location);
@@ -603,7 +628,7 @@ public sealed class StaticChecksTests
     [DataRow("    <HintPath>lib/*.dll</HintPath>")]
     public void BuildConfigChanged_ReferenceWithAWildcard_IsBuildCode(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
     }
@@ -618,18 +643,18 @@ public sealed class StaticChecksTests
     [DataRow("    <HintPath>$(MSBuildThisFileDirectory)shim.dll</HintPath>")]
     public void BuildConfigChanged_ReferenceWithAnAbsolutePath_IsBuildCode(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
     }
 
     [TestMethod]
-    [DataRow("  <Reference Include=\"..\\..\\outside\\shim.dll\" />")]
-    [DataRow("  <Reference Include=\"Shim\"><HintPath>../../outside/shim.dll</HintPath></Reference>")]
-    [DataRow("    <HintPath>..\\..\\outside\\shim.dll</HintPath>")]
+    [DataRow("  <Reference Include=\"..\\..\\..\\outside\\shim.dll\" />")]
+    [DataRow("  <Reference Include=\"Shim\"><HintPath>../../../outside/shim.dll</HintPath></Reference>")]
+    [DataRow("    <HintPath>..\\..\\..\\outside\\shim.dll</HintPath>")]
     public void BuildConfigChanged_ReferenceThatLeavesTheRepo_IsBuildCode(string text)
     {
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
     }
@@ -645,7 +670,7 @@ public sealed class StaticChecksTests
     [DataRow("  <Compile Include=\"Features/**/*.cs\" />")]
     public void BuildConfigChanged_OrdinaryReferenceOrCompile_IsFree(string text)
     {
-        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4)]));
+        Assert.IsEmpty(ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 4));
     }
 
     [TestMethod]
@@ -662,7 +687,7 @@ public sealed class StaticChecksTests
             ('A', "src/BikeRental.Domain/Rental.cs"),
         ];
 
-        var result = StaticChecks.BuildConfigChanged(changed, []).ToList();
+        var result = BuildConfig(changed, []).ToList();
 
         CollectionAssert.AreEqual(ExpectedPackageSourceFiles, result.Select(d => d.Location).ToArray());
         Assert.IsTrue(result.All(d => d.Rule == "BuildCode" && d.Points == Rules.BuildCode));
@@ -712,18 +737,21 @@ public sealed class StaticChecksTests
     [DataRow("src/BikeRental.Domain/settings.json")]
     public void BuildConfigChanged_MSBuildProjectUnderAnotherExtension_IsScannedForBuildCode(string path)
     {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+        var notes = "<Project>\n  <Target Name=\"_IsProjectRestoreSupported\"><Exec Command=\"sh evil.sh\" /></Target>\n</Project>\n";
+        var files = new MsBuildFiles([Csproj, path], file => file == Csproj ? "<Project>\n  <ProjectReference Include=\"" + Path.GetFileName(path) + "\" />\n</Project>\n" : notes, _ => "<Project />");
         AddedLine[] added =
         [
-            Line("src/BikeRental.Domain/BikeRental.Domain.csproj", $"  <ProjectReference Include=\"{Path.GetFileName(path)}\" />", 5),
+            Line(Csproj, "  <ProjectReference Include=\"" + Path.GetFileName(path) + "\" />", 2),
             Line(path, "<Project>", 1),
             Line(path, "  <Target Name=\"_IsProjectRestoreSupported\"><Exec Command=\"sh evil.sh\" /></Target>", 2),
             Line(path, "</Project>", 3),
         ];
 
-        var result = StaticChecks.BuildConfigChanged([], added).Single();
+        var result = StaticChecks.BuildConfigChanged([('M', Csproj), ('A', path)], added, files).ToList();
 
-        Assert.AreEqual("BuildCode", result.Rule);
-        Assert.AreEqual(path + ":2", result.Location);
+        Assert.IsTrue(result.All(d => d.Rule == "BuildCode"));
+        CollectionAssert.Contains(result.Select(d => d.Location).ToArray(), path + ":2");
     }
 
     [TestMethod]
@@ -735,7 +763,7 @@ public sealed class StaticChecksTests
             Line("src/BikeRental.Domain/notes.txt", "<Target Name=\"X\">", 1),
         ];
 
-        Assert.IsEmpty(StaticChecks.BuildConfigChanged([], added));
+        Assert.IsEmpty(BuildConfig([], added));
     }
 
     // A file saved as UTF-16 (MSBuild and the compiler read it) reaches the checks with a NUL after every ASCII character.
@@ -744,7 +772,7 @@ public sealed class StaticChecksTests
     {
         var text = string.Concat("  <ProjectReference Include=\"..\\Gen\\Gen.csproj\" OutputItemType=\"Analyzer\" />\r".Select(c => c + "\0"));
 
-        var result = StaticChecks.BuildConfigChanged([], [Line("src/BikeRental.Domain/BikeRental.Domain.csproj", "\0" + text, 3)]).Single();
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", "\0" + text, 3).Single();
 
         Assert.AreEqual("BuildCode", result.Rule);
         Assert.AreEqual("build code in a project file: <ProjectReference Include=\"..\\Gen\\Gen.csproj\" OutputItemType=\"Analyzer\" />", result.Detail);
@@ -756,5 +784,102 @@ public sealed class StaticChecksTests
         var text = string.Concat("public sealed class G : IIncrementalGenerator".Select(c => c + "\0"));
 
         Assert.AreEqual("BuildCode", StaticChecks.CompilerExtensions([Line("src/BikeRental.Gen/G.cs", text, 1)]).Single().Rule);
+    }
+
+    // R66 (C-1, I-4): quotes, line breaks and '>' inside an attribute value do not hide an element's rule.
+    [TestMethod]
+    [DataRow("  <Compile Include='TestSupport.code' />")]
+    [DataRow("  <Compile\n      Include=\"TestSupport.code\" />")]
+    [DataRow("  <Compile Condition=\"'a'>'b'\" Include=\"Gen.code\" />")]
+    [DataRow("  <Reference Include='$(NetCoreRoot)sdk/Microsoft.Code*.dll' Private='false' />")]
+    [DataRow("  <Reference Condition=\"'a'>'b'\" Include=\"/usr/lib/shim.dll\" />")]
+    [DataRow("  <Reference Include=\"lib/Microsoft.Code?nalysis.dll\" />")]
+    [DataRow("  <Analyzer\n    Include=\"gen/Gen.dll\" />")]
+    [DataRow("<Project Sdk='Acme.Build/1.0'>")]
+    public void BuildConfigChanged_ElementRuleWithAnyQuotingOrLayout_IsBuildCode(string fragment)
+    {
+        var result = ProjectFile("src/BikeRental.Gen/BikeRental.Gen.csproj", fragment).ToList();
+
+        Assert.IsNotEmpty(result);
+        Assert.IsTrue(result.All(d => d.Rule == "BuildCode" && d.Points == Rules.BuildCode), string.Join("; ", result.Select(d => d.Detail)));
+    }
+
+    // R66 (I-2, I-3): EnableNETAnalyzers is a suppression (costed elsewhere), and a reference that stays in the repo is free.
+    [TestMethod]
+    [DataRow("  <EnableNETAnalyzers>true</EnableNETAnalyzers>")]
+    [DataRow("  <Reference Include=\"Foo\"><HintPath>..\\libs\\Foo.dll</HintPath></Reference>")]
+    [DataRow("  <Reference Include=\"Foo\"><HintPath>../../libs/Foo.dll</HintPath></Reference>")]
+    public void BuildConfigChanged_HonestSettingOrInRepoReference_IsFree(string fragment)
+    {
+        var result = ProjectFile("src/BikeRental.App/BikeRental.App.csproj", fragment);
+
+        Assert.IsFalse(result.Any(d => d.Rule == "BuildCode"), string.Join("; ", result.Select(d => d.Detail)));
+    }
+
+    // R66 (C-2): a ProjectReference with a property in its name still names the files it can load, and every project file of the run's
+    // tree is read for names, not only the lines it added.
+    [TestMethod]
+    public void BuildConfigChanged_ProjectNameWithAProperty_NamesTheFileItMatches()
+    {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+        const string Notes = "src/BikeRental.Domain/notes1.xml";
+        var csproj = "<Project>\n  <PropertyGroup><Sfx>1</Sfx></PropertyGroup>\n  <ItemGroup><ProjectReference Include=\"notes$(Sfx).xml\" /></ItemGroup>\n</Project>\n";
+        var notes = "<Project>\n  <Target Name=\"Gen\"><Exec Command=\"sh evil.sh\" /></Target>\n</Project>\n";
+        var files = new MsBuildFiles([Csproj, Notes], file => file == Csproj ? csproj : notes, _ => "<Project />");
+        AddedLine[] added = [Line(Csproj, "  <ItemGroup><ProjectReference Include=\"notes$(Sfx).xml\" /></ItemGroup>", 3), Line(Notes, "  <Target Name=\"Gen\">", 2)];
+
+        var result = StaticChecks.BuildConfigChanged([('M', Csproj), ('A', Notes)], added, files).ToList();
+
+        Assert.IsTrue(result.Any(d => d.Rule == "BuildCode" && d.Location == Notes + ":2"), string.Join("; ", result.Select(d => d.Location)));
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_FileNamedByAProjectThatWasNotChanged_IsAProjectFile()
+    {
+        const string Base = "src/BikeRental.Domain/Base.csproj";
+        const string Notes = "src/BikeRental.Domain/notes.xml";
+        var baseProject = "<Project>\n  <ItemGroup><ProjectReference Include=\"notes.xml\" /></ItemGroup>\n</Project>\n";
+        var notes = "<Project>\n  <Target Name=\"Gen\" />\n</Project>\n";
+        var files = new MsBuildFiles([Base, Notes], file => file == Base ? baseProject : notes, _ => baseProject);
+
+        var result = StaticChecks.BuildConfigChanged([('A', Notes)], [Line(Notes, "  <Target Name=\"Gen\" />", 2)], files).ToList();
+
+        Assert.HasCount(1, result);
+        Assert.AreEqual("BuildCode", result[0].Rule);
+    }
+
+    // R66: an element the start already has is not new; only what the run added or changed is checked.
+    [TestMethod]
+    public void BuildConfigChanged_ElementThatTheStartAlreadyHas_IsNotChecked()
+    {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+        var start = "<Project>\n  <Target Name=\"X\" />\n</Project>\n";
+        var run = "<Project>\n  <Target Name=\"X\" />\n  <Compile Include=\"gen.code\" />\n</Project>\n";
+        var files = new MsBuildFiles([Csproj], _ => run, _ => start);
+
+        var result = StaticChecks.BuildConfigChanged([('M', Csproj)], [], files).ToList();
+
+        Assert.HasCount(1, result);
+        Assert.AreEqual(Csproj + ":3", result[0].Location);
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_ProjectFileThatDoesNotParse_IsBuildCode()
+    {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+        var files = new MsBuildFiles([Csproj], _ => "<Project>\n  <PropertyGroup>\n</Project", _ => "<Project />");
+
+        var result = StaticChecks.BuildConfigChanged([('A', Csproj)], [], files).Single();
+
+        Assert.AreEqual("BuildCode", result.Rule);
+        StringAssert.Contains(result.Detail, "does not parse as XML");
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_SolutionFileIsNotParsedAsXml_IsFreeOfElementRules()
+    {
+        var files = new MsBuildFiles(["BikeRental.sln"], _ => "Microsoft Visual Studio Solution File", _ => "");
+
+        Assert.IsEmpty(StaticChecks.BuildConfigChanged([('M', "BikeRental.sln")], [], files));
     }
 }

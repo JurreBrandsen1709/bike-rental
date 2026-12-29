@@ -242,6 +242,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
     {
         var added = DiffParser.AddedLines(git.Diff(start, tree));
         var changed = git.ChangedFiles(start, tree);
+        var msbuild = new MsBuildFiles(git.ListFiles(tree, "."), path => git.Show(tree, path), path => git.Show(start, path));
         var size = StaticChecks.SizeOverBudget(linesChanged, Rules.ReferenceLines.TryGetValue(feature.Id, out var reference) ? reference : null);
         return
         [
@@ -250,7 +251,7 @@ internal sealed partial class MeasureCommand(GitClient git, DotnetSteps dotnet, 
             .. StaticChecks.AdrViolations(added),
             .. StaticChecks.NamingDrift(added),
             .. StaticChecks.OutsideAllowedPaths(changed, feature.AllowedPaths),
-            .. StaticChecks.BuildConfigChanged(changed, added),
+            .. StaticChecks.BuildConfigChanged(changed, added, msbuild),
             .. StaticChecks.CompilerExtensions(added),
             .. StaticChecks.MeasurementTampering(added),
             .. new[] { StaticChecks.MeasureToolChanged(changed), size }.OfType<Deduction>(),
