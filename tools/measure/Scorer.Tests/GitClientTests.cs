@@ -265,6 +265,22 @@ public sealed class GitClientTests
         Assert.AreEqual(3, added, "two lines in a.txt and one in .gitattributes");
     }
 
+    // .git/info/attributes beats GIT_ATTR_SOURCE, as a run's .gitattributes does on git older than 2.40 (which ignores GIT_ATTR_SOURCE).
+    [TestMethod]
+    public void NumStat_AttributesMarkFilesAsBinary_StillCountsTheirLines()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "1\n");
+        var first = repo.Commit("first");
+        repo.Write("a.txt", "1\n2\n3\n");
+        var second = repo.Commit("second");
+        repo.Write(".git/info/attributes", "*.txt -diff\n");
+
+        var (added, _) = ClientFor(repo).NumStat(first, second);
+
+        Assert.AreEqual(2, added);
+    }
+
     [TestMethod]
     public void NumStat_AddedAndRemovedLines_ReturnsTotals()
     {
@@ -366,11 +382,17 @@ public sealed class GitClientTests
     }
 
     [TestMethod]
-    public void NumStat_UnexpectedLine_ThrowsScorerException()
+    public void NumStat_BinaryFile_CountsItsLineBreaks()
     {
-        var runner = new FakeRunner(new ProcessResult(0, "garbage\n", "garbage\n"));
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "1\n");
+        var first = repo.Commit("first");
+        repo.Write("b.bin", "\0\u0001\n\0\u0002\n");
+        var second = repo.Commit("second");
 
-        Assert.ThrowsExactly<ScorerException>(() => new GitClient("/repo", runner).NumStat("a", "b"));
+        var (added, _) = ClientFor(repo).NumStat(first, second);
+
+        Assert.AreEqual(2, added);
     }
 
     [TestMethod]

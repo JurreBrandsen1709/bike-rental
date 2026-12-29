@@ -70,6 +70,27 @@ internal static partial class DiffParser
         return result;
     }
 
+    /// <summary>
+    /// The lines added and removed in a unified diff, from its hunk headers. Every line of a diff body starts with a marker (+, -, space
+    /// or \), so a line that starts with "@@" is always a hunk header.
+    /// </summary>
+    internal static (int Added, int Removed) LineCounts(string unifiedDiff)
+    {
+        var added = 0;
+        var removed = 0;
+        foreach (var raw in unifiedDiff.Split('\n'))
+        {
+            var match = HunkHeader().Match(raw);
+            if (match.Success)
+            {
+                removed += CountOrOne(match.Groups["oldCount"]);
+                added += CountOrOne(match.Groups["newCount"]);
+            }
+        }
+
+        return (added, removed);
+    }
+
     private static int CountOrOne(Group group) =>
         group.Success ? int.Parse(group.Value, System.Globalization.CultureInfo.InvariantCulture) : 1;
 

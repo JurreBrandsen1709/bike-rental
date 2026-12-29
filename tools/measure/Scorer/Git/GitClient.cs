@@ -14,9 +14,9 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
     private static readonly string[] StableDiffFlags = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv"];
 
     // A diff of the run reads git attributes from the start, not from the working folder: a .gitattributes the run adds could mark its
-    // files as binary (-diff) and hide their lines from the checks. The line diff also passes --text, so neither .git/info/attributes
-    // nor a NUL byte in a file hides its lines (the size count leaves real binary files out, as before). GIT_ATTR_SOURCE needs git 2.40
-    // or later; older versions ignore it and the line diff still gets --text.
+    // files as binary (-diff) and hide their lines from the checks and the size count. The line diff also passes --text, and the size
+    // count is read from it, so neither .git/info/attributes nor a NUL byte in a file hides its lines. GIT_ATTR_SOURCE needs git 2.40
+    // or later; older versions ignore it and --text still holds.
     private static Dictionary<string, string> AttributesOf(string commit) => new() { ["GIT_ATTR_SOURCE"] = commit };
 
     internal static string StartRef(string feature) => "refs/measure/start/" + feature;
@@ -125,25 +125,13 @@ internal sealed class GitClient(string repo, IProcessRunner runner)
         [.. Lines(Git(["diff", "--name-status", "--no-renames", .. StableDiffFlags, from, to]))
             .Select(ParseNameStatus)];
 
-    internal (int Added, int Removed) NumStat(string from, string to, params string[] paths)
-    {
-        var added = 0;
-        var removed = 0;
-        foreach (var line in Lines(Git(["diff", "--numstat", "--no-renames", .. StableDiffFlags, from, to, "--", .. paths], AttributesOf(from))))
-        {
-            var parts = line.Split('\t');
-            if (parts.Length < 3)
-            {
-                throw new ScorerException($"Unexpected line in git diff --numstat output: '{line}'.");
-            }
-
-            // Binary files show "-" for both counts and count as nothing.
-            added += int.TryParse(parts[0], out var a) ? a : 0;
-            removed += int.TryParse(parts[1], out var r) ? r : 0;
-        }
-
-        return (added, removed);
-    }
+    /// <summary>
+    /// The lines added and removed, counted from the line diff (<see cref="Diff"/>, with --text). git diff --numstat ignores --text: it
+    /// counts a file that attributes mark as binary (-diff) as nothing, and on git older than 2.40 those attributes can be the run's.
+    /// A real binary file the run adds counts its line breaks.
+    /// </summary>
+    internal (int Added, int Removed) NumStat(string from, string to, params string[] paths) =>
+        DiffParser.LineCounts(Diff(from, to, paths));
 
     internal IReadOnlyList<string> ListFiles(string treeish, string path) =>
         [.. Lines(Git(["ls-tree", "-r", "--name-only", treeish, "--", path]))];
