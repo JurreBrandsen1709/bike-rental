@@ -361,7 +361,13 @@ internal static partial class StaticChecks
     internal static IEnumerable<string> MsBuildElementReasons(XElement element, string projectDirectory)
     {
         var name = element.Name.LocalName;
-        if (ElementNames.Contains(name))
+        var unnamed = UnnamedReference(element);
+        if (unnamed is not null)
+        {
+            // Named by a property alone: it loads whichever file the property gives, and it matches every file of the run (see ProjectNames).
+            yield return $"project reference/import by property only: {unnamed}";
+        }
+        else if (ElementNames.Contains(name))
         {
             yield return $"{name} element";
         }
@@ -409,7 +415,8 @@ internal static partial class StaticChecks
     }
 
     // Names of the files a run's project files load: ProjectReference and Import targets, with every property or item reference as a
-    // wildcard. Read from every project file of the run's tree that parses; the names of the files that do not are not used.
+    // wildcard. Read from every project file of the run's tree that parses; the names of the files that do not are not used. A name
+    // that is only wildcards after that (a reference by property alone) names no file to match: it is build code (see MsBuildElementReasons).
     private static List<string> ProjectNames(MsBuildFiles files)
     {
         var names = new List<string>();
@@ -422,23 +429,11 @@ internal static partial class StaticChecks
 
             foreach (var element in document.Descendants())
             {
-                var reference = element.Name.LocalName switch
+                foreach (var part in ReferenceFileParts(ProjectReferenceValue(element)))
                 {
-                    "ProjectReference" => AttributeValues(element, "Include").FirstOrDefault(),
-                    "Import" => AttributeValues(element, "Project").FirstOrDefault(),
-                    _ => null,
-                };
-                if (reference is null)
-                {
-                    continue;
-                }
-
-                foreach (var piece in MacroReference().Replace(Unescape(reference), "*").Split(';'))
-                {
-                    var last = piece.Split('/', '\\').Last().Trim();
-                    if (last.Length > 0)
+                    if (!IsWildcardOnly(part))
                     {
-                        names.Add(last);
+                        names.Add(part);
                     }
                 }
             }
@@ -446,6 +441,40 @@ internal static partial class StaticChecks
 
         return names;
     }
+
+    // The value a ProjectReference (Include) or an Import (Project) names, or null for any other element.
+    private static string? ProjectReferenceValue(XElement element) => element.Name.LocalName switch
+    {
+        "ProjectReference" => AttributeValues(element, "Include").FirstOrDefault(),
+        "Import" => AttributeValues(element, "Project").FirstOrDefault(),
+        _ => null,
+    };
+
+    // The value of a ProjectReference or Import that names no particular file, or null. Each of its file parts is wildcards or empty.
+    private static string? UnnamedReference(XElement element)
+    {
+        var value = ProjectReferenceValue(element);
+        return value is not null && ReferenceFileParts(value).Any(IsWildcardOnly) ? value : null;
+    }
+
+    // The last segment of each ';'-separated piece of a reference, with unescaped text and every property or item reference as "*".
+    private static IEnumerable<string> ReferenceFileParts(string? reference)
+    {
+        if (reference is null)
+        {
+            yield break;
+        }
+
+        foreach (var piece in MacroReference().Replace(Unescape(reference), "*").Split(';'))
+        {
+            if (piece.Trim().Length > 0)
+            {
+                yield return piece.Split('/', '\\').Last().Trim();
+            }
+        }
+    }
+
+    private static bool IsWildcardOnly(string part) => part.All(character => character is '*' or '?');
 
     // True when a reference value is a wildcard, a property, a rooted or drive path, or a relative path that leaves the repo root when
     // it is resolved from the project's folder. Each segment is normalised, so "../" that comes back into the repo is not a leak.
@@ -510,7 +539,7 @@ internal static partial class StaticChecks
 
     private static readonly HashSet<string> ElementNames = new(StringComparer.OrdinalIgnoreCase) { "Target", "Exec", "Import", "UsingTask", "Sdk" };
 
-    private static readonly HashSet<string> AnalyzerSettingNames = new(StringComparer.OrdinalIgnoreCase) { "RunAnalyzers", "GlobalAnalyzerConfigFiles", "EnableNETAnalyzers" };
+    private static readonly HashSet<string> AnalyzerSettingNames = new(StringComparer.OrdinalIgnoreCase) { "RunAnalyzers", "RunAnalyzersDuringBuild", "RunAnalyzersDuringLiveAnalysis", "GlobalAnalyzerConfigFiles", "EnableNETAnalyzers" };
 
     [GeneratedRegex(@"^[A-Za-z]:")]
     private static partial Regex DriveLetter();

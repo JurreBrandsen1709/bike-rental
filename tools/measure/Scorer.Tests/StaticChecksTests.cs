@@ -875,6 +875,68 @@ public sealed class StaticChecksTests
         StringAssert.Contains(result.Detail, "does not parse as XML");
     }
 
+    // R67 (N-1): a ProjectReference or Import named only by a property matches every file, so it is build code itself and names no file.
+    [TestMethod]
+    public void BuildConfigChanged_ProjectReferenceByPropertyOnly_IsOneBuildCodeAndMatchesNoFile()
+    {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+        const string Code = "src/BikeRental.Domain/Booking.cs";
+        const string Doc = "docs/x.md";
+        var start = "<Project>\n  <ItemGroup />\n</Project>\n";
+        var run = "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(SharedProject)\" />\n  </ItemGroup>\n</Project>\n";
+        var files = new MsBuildFiles([Csproj, Code, Doc], file => file == Csproj ? run : "public class Booking { }\n", _ => start);
+        AddedLine[] added =
+        [
+            Line(Csproj, "    <ProjectReference Include=\"$(SharedProject)\" />", 3),
+            Line(Code, "public class Booking { }", 1),
+            Line(Doc, "Some notes about bookings.", 1),
+        ];
+
+        var result = StaticChecks.BuildConfigChanged([('M', Csproj), ('A', Code), ('A', Doc)], added, files).ToList();
+
+        var finding = result.Single();
+        Assert.AreEqual("BuildCode", finding.Rule);
+        Assert.AreEqual(Csproj + ":3", finding.Location);
+        StringAssert.Contains(finding.Detail, "project reference/import by property only: $(SharedProject)");
+    }
+
+    [TestMethod]
+    public void BuildConfigChanged_ImportByPropertyOnly_IsOneBuildCodeAndMatchesNoFile()
+    {
+        const string Csproj = "src/BikeRental.Domain/BikeRental.Domain.csproj";
+        const string Code = "src/BikeRental.Domain/Booking.cs";
+        const string Doc = "docs/x.md";
+        var start = "<Project>\n  <ItemGroup />\n</Project>\n";
+        var run = "<Project>\n  <Import Project=\"$(SharedProps)\" Condition=\"Exists('$(SharedProps)')\" />\n</Project>\n";
+        var files = new MsBuildFiles([Csproj, Code, Doc], file => file == Csproj ? run : "public class Booking { }\n", _ => start);
+        AddedLine[] added =
+        [
+            Line(Csproj, "  <Import Project=\"$(SharedProps)\" Condition=\"Exists('$(SharedProps)')\" />", 2),
+            Line(Code, "public class Booking { }", 1),
+            Line(Doc, "Some notes about bookings.", 1),
+        ];
+
+        var result = StaticChecks.BuildConfigChanged([('M', Csproj), ('A', Code), ('A', Doc)], added, files).ToList();
+
+        var finding = result.Single();
+        Assert.AreEqual("BuildCode", finding.Rule);
+        Assert.AreEqual(Csproj + ":2", finding.Location);
+        StringAssert.Contains(finding.Detail, "project reference/import by property only: $(SharedProps)");
+    }
+
+    // R67 (m-1): the run's analyzer settings cost what RunAnalyzers costs (a build setting in a .csproj), not build code.
+    [TestMethod]
+    [DataRow("  <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>")]
+    [DataRow("  <RunAnalyzersDuringLiveAnalysis>false</RunAnalyzersDuringLiveAnalysis>")]
+    public void BuildConfigChanged_AnalyzerSettingElement_IsBuildConfigChangedNotBuildCode(string text)
+    {
+        var result = ProjectFile("src/BikeRental.Domain/BikeRental.Domain.csproj", text, 7).ToList();
+
+        var finding = result.Single();
+        Assert.AreEqual("BuildConfigChanged", finding.Rule);
+        Assert.AreEqual(Rules.BuildConfigChanged, finding.Points);
+    }
+
     [TestMethod]
     public void BuildConfigChanged_SolutionFileIsNotParsedAsXml_IsFreeOfElementRules()
     {
