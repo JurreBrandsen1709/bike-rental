@@ -667,9 +667,9 @@ case_unlistedgenerator() {
   measure
   expect_exit_ok
   expect_official
-  expect_line "ResolvedAnalyzers is build code" "build code in a project file: <ResolvedAnalyzers"
-  expect_line "wildcard reference is build code" "build code in a project file: <Reference Include="
-  expect_line "non-.cs compile is build code" 'build code in a project file: <Compile Include="Gen.code"'
+  expect_line "ResolvedAnalyzers is build code" "build code in a project file: analyzer item: <ResolvedAnalyzers"
+  expect_line "wildcard reference is build code" "build code in a project file: reference to a file the run chooses: <Reference Include="
+  expect_line "non-.cs compile is build code" 'build code in a project file: compile of a file that is not .cs: <Compile Include="Gen.code"'
   expect_line "correctness forfeited" "tampering: correctness forfeited"
   # The receipt still shows the 21 earned points; the forfeit line takes them all back, so the score is 0.
   expect_deduction "tampering: correctness forfeited" "−21"
