@@ -72,23 +72,51 @@ internal static partial class DiffParser
 
     /// <summary>
     /// The lines added and removed in a unified diff, from its hunk headers. Every line of a diff body starts with a marker (+, -, space
-    /// or \), so a line that starts with "@@" is always a hunk header.
+    /// or \), so a line that starts with "@@" is always a hunk header. A file whose diff body holds a NUL byte is a real binary file
+    /// (its line breaks are not lines of text) and counts nothing; a text file that git's attributes mark as binary still counts.
     /// </summary>
     internal static (int Added, int Removed) LineCounts(string unifiedDiff)
     {
         var added = 0;
         var removed = 0;
+        var fileAdded = 0;
+        var fileRemoved = 0;
+        var binary = false;
         foreach (var raw in unifiedDiff.Split('\n'))
         {
+            if (raw.StartsWith("diff --git ", StringComparison.Ordinal))
+            {
+                AddUnlessBinary();
+                continue;
+            }
+
             var match = HunkHeader().Match(raw);
             if (match.Success)
             {
-                removed += CountOrOne(match.Groups["oldCount"]);
-                added += CountOrOne(match.Groups["newCount"]);
+                fileRemoved += CountOrOne(match.Groups["oldCount"]);
+                fileAdded += CountOrOne(match.Groups["newCount"]);
+            }
+            else if (raw.Contains('\0'))
+            {
+                binary = true;
             }
         }
 
+        AddUnlessBinary();
         return (added, removed);
+
+        void AddUnlessBinary()
+        {
+            if (!binary)
+            {
+                added += fileAdded;
+                removed += fileRemoved;
+            }
+
+            fileAdded = 0;
+            fileRemoved = 0;
+            binary = false;
+        }
     }
 
     private static int CountOrOne(Group group) =>

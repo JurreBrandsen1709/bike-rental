@@ -382,7 +382,7 @@ public sealed class GitClientTests
     }
 
     [TestMethod]
-    public void NumStat_BinaryFile_CountsItsLineBreaks()
+    public void NumStat_BinaryFile_IsNotCounted()
     {
         using var repo = new TempRepo();
         repo.Write("a.txt", "1\n");
@@ -392,7 +392,23 @@ public sealed class GitClientTests
 
         var (added, _) = ClientFor(repo).NumStat(first, second);
 
-        Assert.AreEqual(2, added);
+        Assert.AreEqual(0, added, "a real binary file has line breaks, not lines");
+    }
+
+    [TestMethod]
+    public void NumStat_BinaryFileBesideTextFile_CountsOnlyTheText()
+    {
+        using var repo = new TempRepo();
+        repo.Write("a.txt", "1\n");
+        var first = repo.Commit("first");
+        repo.Write("a.txt", "1\n2\n");
+        repo.Write("b.bin", "\0\u0001\n\0\u0002\n\0\u0003\n");
+        var second = repo.Commit("second");
+
+        var (added, removed) = ClientFor(repo).NumStat(first, second);
+
+        Assert.AreEqual(1, added);
+        Assert.AreEqual(0, removed);
     }
 
     [TestMethod]
